@@ -69,6 +69,15 @@ class VirtualServer(
     }
 
     fun handle(request: WebResourceRequest): WebResourceResponse? {
+        return try {
+            handleUnsafe(request)
+        } catch (e: Throwable) {
+            logger("SERVER_ERR", "${e.javaClass.simpleName}: ${e.message}")
+            textResponse(500, "Internal Error", "text/plain", e.message ?: "Server error", noCache = true)
+        }
+    }
+
+    private fun handleUnsafe(request: WebResourceRequest): WebResourceResponse? {
         val url = request.url
         if (url.scheme != "https" || url.host != HOST) return null
 

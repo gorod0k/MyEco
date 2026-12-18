@@ -17,6 +17,7 @@ import android.os.Bundle
 import android.os.Environment
 import android.provider.Settings
 import android.text.InputType
+import android.util.Log
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -72,10 +73,78 @@ class MainActivity : Activity(), NativeBridge.UiActions {
     private var backCallback: OnBackInvokedCallback? = null
     private var pageLoaded = false
     private var pendingNotifyEvent: Pair<String, JSONObject>? = null
+    private var initialized = false
 
-    @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        val crashFile = File(filesDir, "last_crash.txt")
+        val prevHandler = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            try {
+                val trace = "Thread: ${thread.name}\n" + Log.getStackTraceString(throwable)
+                crashFile.writeText(trace, Charsets.UTF_8)
+            } catch (_: Throwable) {}
+            prevHandler?.uncaughtException(thread, throwable)
+        }
+
+        if (crashFile.exists()) {
+            val trace = try { crashFile.readText(Charsets.UTF_8) } catch (_: Throwable) { "Unknown crash" }
+            showCrashScreen(trace, crashFile)
+            return
+        }
+
+        initNormal(savedInstanceState)
+    }
+
+    private fun showCrashScreen(trace: String, crashFile: File) {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#111317"))
+            setPadding(32, 96, 32, 48)
+        }
+        box.addView(TextView(this).apply {
+            text = "Обнаружен нативный сбой (Crash Log)"
+            setTextColor(Color.parseColor("#ff7b72"))
+            textSize = 18f
+        })
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 16, 0, 16)
+        }
+        btnRow.addView(Button(this).apply {
+            text = "Копировать"
+            setOnClickListener {
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("MyEco Crash", trace))
+                Toast.makeText(this@MainActivity, "Стектрейс скопирован", Toast.LENGTH_SHORT).show()
+            }
+        })
+        btnRow.addView(Button(this).apply {
+            text = "Сбросить и запустить"
+            setOnClickListener {
+                crashFile.delete()
+                initNormal(null)
+                onResume()
+            }
+        })
+        box.addView(btnRow)
+        val scroll = ScrollView(this).apply {
+            addView(TextView(this@MainActivity).apply {
+                text = trace
+                setTextColor(Color.parseColor("#e6edf3"))
+                textSize = 11f
+                typeface = Typeface.MONOSPACE
+                setTextIsSelectable(true)
+            })
+        }
+        box.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        setContentView(box)
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun initNormal(savedInstanceState: Bundle?) {
+        initialized = true
         WebView.setWebContentsDebuggingEnabled(true)
 
         configManager = ConfigManager(this)
@@ -86,9 +155,9 @@ class MainActivity : Activity(), NativeBridge.UiActions {
             logger = { lvl, msg -> log(lvl, msg) }
         )
 
-        setupSystemBars()
         buildUi()
         setupInsets()
+        rootLayout.post { setupSystemBars() }
         setupWebView()
         setupBackNavigation()
         captureNotificationIntent(intent)
@@ -96,11 +165,13 @@ class MainActivity : Activity(), NativeBridge.UiActions {
 
     override fun onNewIntent(intent: Intent?) {
         super.onNewIntent(intent)
-        if (intent != null) captureNotificationIntent(intent)
+        if (initialized && intent != null) captureNotificationIntent(intent)
     }
 
     override fun onResume() {
         super.onResume()
+        if (!initialized) return
+
         if (!hasStoragePermission()) {
             permissionBanner.visibility = View.VISIBLE
             webView.visibility = View.GONE
@@ -121,27 +192,33 @@ class MainActivity : Activity(), NativeBridge.UiActions {
     }
 
     override fun onDestroy() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && backCallback != null) {
-            onBackInvokedDispatcher.unregisterOnBackInvokedCallback(backCallback!!)
+        if (initialized) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && backCallback != null) {
+                onBackInvokedDispatcher.unregisterOnBackInvokedCallback(backCallback!!)
+            }
+            dbManager.closeAllSync()
+            scope.cancel()
+            webView.destroy()
         }
-        dbManager.closeAllSync()
-        scope.cancel()
-        webView.destroy()
         super.onDestroy()
     }
 
     private fun setupSystemBars() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            window.insetsController?.setSystemBarsAppearance(
-                0,
-                WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
-                    WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
-            )
-        }
-        @Suppress("DEPRECATION")
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) {
-            window.statusBarColor = Color.parseColor("#0f1115")
-            window.navigationBarColor = Color.parseColor("#0f1115")
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                window.insetsController?.setSystemBarsAppearance(
+                    0,
+                    WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                        WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+                )
+            }
+            @Suppress("DEPRECATION")
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+                window.statusBarColor = Color.parseColor("#0f1115")
+                window.navigationBarColor = Color.parseColor("#0f1115")
+            }
+        } catch (t: Throwable) {
+            log("WARN", "setupSystemBars: ${t.message}")
         }
     }
 
@@ -380,6 +457,10 @@ class MainActivity : Activity(), NativeBridge.UiActions {
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
+        if (!initialized) {
+            super.onBackPressed()
+            return
+        }
         if (debugPanel.visibility == View.VISIBLE) {
             debugPanel.visibility = View.GONE
             return
