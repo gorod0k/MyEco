@@ -1,6 +1,12 @@
 const IMAGE_EXTS = new Set(['jpg', 'jpeg', 'png', 'webp', 'heic', 'heif', 'bmp']);
-const STORAGE_KEY = 'myeco_bimostitch_cfg';
 const PENDING_KEY = 'myeco_bimostitch_pending';
+
+const DEFAULTS = {
+  panoDir: '/sdcard/PICTURES/Панорама',
+  trashDir: '/sdcard/MyEco/pano_trash',
+  packageName: '',
+  autoProcess: false
+};
 
 function PANO_SVG() {
   return `<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="display:block"><path d="M23 6c-3.5 1.5-7.2 2.2-11 2.2S4.5 7.5 1 6c-.6-.2-1 .2-1 .8v10.4c0 .6.4 1 1 .8 3.5-1.5 7.2-2.2 11-2.2s7.5.7 11 2.2c.6.2 1-.2 1-.8V6.8c0-.6-.4-1-1-.8zm-1 9.4c-3.1-1-6.5-1.6-10-1.6s-6.9.5-10 1.6V8.6c3.1 1 6.5 1.6 10 1.6s6.9-.5 10-1.6v6.8z"/></svg>`;
@@ -8,31 +14,11 @@ function PANO_SVG() {
 
 export async function init(api) {
   let closeModalFn = null;
-
-  function loadSettings() {
-    const fromExtra = api.config.extra?.bimostitch || {};
-    let fromLocal = {};
-    try {
-      fromLocal = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
-    } catch (_) {}
-    return {
-      panoDir: fromLocal.panoDir ?? fromExtra.panoDir ?? '/sdcard/Pictures/Bimostitch',
-      trashDir: fromLocal.trashDir ?? fromExtra.trashDir ?? '/sdcard/MyEco/trash',
-      packageName: fromLocal.packageName ?? fromExtra.packageName ?? '',
-      autoProcess: fromLocal.autoProcess ?? fromExtra.autoProcess ?? false
-    };
-  }
-
-  function saveSettings(cfg) {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(cfg));
-  }
+  let pluginCfg = await api.settings.loadPluginConfig('bimostitch', DEFAULTS);
 
   function getPending() {
-    try {
-      return JSON.parse(localStorage.getItem(PENDING_KEY) || 'null');
-    } catch (_) {
-      return null;
-    }
+    try { return JSON.parse(localStorage.getItem(PENDING_KEY) || 'null'); }
+    catch (_) { return null; }
   }
 
   function setPending(job) {
@@ -92,16 +78,15 @@ export async function init(api) {
   }
 
   async function launchPanorama(paths) {
-    const cfg = loadSettings();
-    if (!cfg.panoDir || !cfg.trashDir) {
-      openSettingsModal(() => launchPanorama(paths));
+    if (!pluginCfg.panoDir || !pluginCfg.trashDir) {
+      api.native.call('system.toast', { text: 'Укажите папки в Настройках → Bimostitch' });
+      api.screens.activate('settings', true);
       return;
     }
 
-    const target = await detectBimostitchTarget(cfg.packageName);
+    const target = await detectBimostitchTarget(pluginCfg.packageName);
     if (!target) {
       api.native.call('system.toast', { text: 'Bimostitch не найден на устройстве' });
-      openSettingsModal();
       return;
     }
 
@@ -114,8 +99,8 @@ export async function init(api) {
     setPending({
       sentAt: Date.now(),
       sourcePaths: finalPaths,
-      panoDir: cfg.panoDir.replace(/\/+$/, ''),
-      trashDir: cfg.trashDir.replace(/\/+$/, '')
+      panoDir: pluginCfg.panoDir.replace(/\/+$/, ''),
+      trashDir: pluginCfg.trashDir.replace(/\/+$/, '')
     });
 
     const intentParams = {
@@ -188,9 +173,7 @@ export async function init(api) {
 
   async function applyPanoramaPostProcess(job, panoFile) {
     const stable = await waitStableFile(panoFile.path);
-    if (!stable) {
-      throw new Error('Файл панорамы ещё записывается или недоступен');
-    }
+    if (!stable) throw new Error('Файл панорамы ещё записывается или недоступен');
 
     const targetName = buildTargetName(job, panoFile);
     const newPanoPath = panoFile.name === targetName
@@ -241,8 +224,7 @@ export async function init(api) {
       const stable = await waitStableFile(panoFile.path);
       if (!stable) return;
 
-      const cfg = loadSettings();
-      if (cfg.autoProcess) {
+      if (pluginCfg.autoProcess) {
         await applyPanoramaPostProcess(job, panoFile);
       } else {
         openConfirmModal(job, panoFile);
@@ -304,78 +286,54 @@ export async function init(api) {
     };
   }
 
-  function openSettingsModal(onSaved) {
-    closeModalFn?.();
-    const cfg = loadSettings();
-
-    const backdrop = document.createElement('div');
-    backdrop.className = 'modal-backdrop';
-    const card = document.createElement('div');
-    card.className = 'modal-card';
-    card.innerHTML = `
-      <div class="modal-header">
-        <span>Настройки Bimostitch</span>
-        <button class="btn sm" id="bms-close">✕</button>
-      </div>
-      <div class="modal-body">
-        <label style="font-size:12px;color:var(--muted)">Папка сохранения панорам</label>
-        <input class="input" id="bms-pano" value="${cfg.panoDir}">
-        <label style="font-size:12px;color:var(--muted)">Папка-корзина для исходников</label>
-        <input class="input" id="bms-trash" value="${cfg.trashDir}">
-        <label style="font-size:12px;color:var(--muted)">Пакет (пусто = авто Lite/Pro)</label>
-        <input class="input" id="bms-pkg" placeholder="com.facebook.rethinkvision.Bimostitch.pro" value="${cfg.packageName}">
+  // Регистрация параграфа настроек плагина на общем экране Настроек
+  api.settings.registerSection({
+    id: 'bimostitch',
+    title: 'Bimostitch (Панорамы)',
+    order: 20,
+    render: async (el) => {
+      const panoSt = await api.native.call('fs.stat', { path: pluginCfg.panoDir });
+      el.innerHTML = `
+        <div class="field-label">Папка сохранения панорам ${panoSt.exists ? '✓' : '⚠ (не найдена)'}</div>
+        <input class="input" id="bms-pano" value="${pluginCfg.panoDir}">
+        <div class="field-label">Папка-корзина для исходников</div>
+        <input class="input" id="bms-trash" value="${pluginCfg.trashDir}">
+        <div class="field-label">Пакет (пусто = авто Lite/Pro)</div>
+        <input class="input" id="bms-pkg" placeholder="com.facebook.rethinkvision.Bimostitch.pro" value="${pluginCfg.packageName}">
         <label style="display:flex;align-items:center;gap:8px;font-size:13px;margin-top:4px">
-          <input type="checkbox" id="bms-auto" ${cfg.autoProcess ? 'checked' : ''}>
+          <input type="checkbox" id="bms-auto" ${pluginCfg.autoProcess ? 'checked' : ''}>
           Переименовывать и переносить автоматически при возврате
         </label>
-        <div class="controls-group" style="margin-top:8px">
-          <button class="btn primary" id="bms-save">Сохранить</button>
+        <div class="controls-group" style="margin-top:4px">
+          <button class="btn primary" id="bms-save">Сохранить настройки Bimostitch</button>
         </div>
-      </div>
-    `;
-    backdrop.appendChild(card);
-    document.body.appendChild(backdrop);
+      `;
 
-    const close = () => {
-      backdrop.remove();
-      closeModalFn = null;
-    };
-    closeModalFn = close;
+      el.querySelector('#bms-save').onclick = async () => {
+        const next = {
+          panoDir: el.querySelector('#bms-pano').value.trim().replace(/\/+$/, ''),
+          trashDir: el.querySelector('#bms-trash').value.trim().replace(/\/+$/, ''),
+          packageName: el.querySelector('#bms-pkg').value.trim(),
+          autoProcess: el.querySelector('#bms-auto').checked
+        };
+        await api.settings.savePluginConfig('bimostitch', next);
+        pluginCfg = next;
+        api.native.call('system.toast', { text: 'Настройки Bimostitch сохранены в settings.json' });
+      };
+    }
+  });
 
-    card.querySelector('#bms-close').onclick = close;
-    card.querySelector('#bms-save').onclick = () => {
-      saveSettings({
-        panoDir: card.querySelector('#bms-pano').value.trim(),
-        trashDir: card.querySelector('#bms-trash').value.trim(),
-        packageName: card.querySelector('#bms-pkg').value.trim(),
-        autoProcess: card.querySelector('#bms-auto').checked
-      });
-      close();
-      onSaved?.();
-    };
-  }
-
+  // Только кнопка панорамы (без кнопки ⚙)
   api.slots.register('browser:bulk-actions', ({ paths }) => {
     const imgs = paths.filter((p) => IMAGE_EXTS.has(getExt(p)));
     if (imgs.length < 2) return null;
-
-    const wrap = document.createElement('div');
-    wrap.className = 'controls-group';
 
     const panoBtn = document.createElement('button');
     panoBtn.className = 'btn sm';
     panoBtn.title = 'Сшить панораму в Bimostitch';
     panoBtn.innerHTML = `${PANO_SVG()} <span>Пано</span>`;
     panoBtn.onclick = () => launchPanorama(imgs);
-
-    const cfgBtn = document.createElement('button');
-    cfgBtn.className = 'btn sm';
-    cfgBtn.textContent = '⚙';
-    cfgBtn.title = 'Настройки Bimostitch';
-    cfgBtn.onclick = () => openSettingsModal();
-
-    wrap.append(panoBtn, cfgBtn);
-    return wrap;
+    return panoBtn;
   }, 5);
 
   window.addEventListener('app:resume', checkPendingJob);

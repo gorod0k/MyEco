@@ -3,7 +3,6 @@ package com.myeco.app
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -63,16 +62,31 @@ class MainActivity : Activity(), NativeBridge.UiActions {
     private lateinit var rootLayout: FrameLayout
     private lateinit var webView: WebView
     private lateinit var permissionBanner: LinearLayout
-    private lateinit var debugPanel: LinearLayout
+
+    // Нативная аварийная панель [ Логи | Настройки ]
+    private lateinit var nativePanel: LinearLayout
+    private lateinit var tabLogsBtn: Button
+    private lateinit var tabSettingsBtn: Button
+    private lateinit var nativeLogsContainer: LinearLayout
+    private lateinit var nativeSettingsContainer: ScrollView
     private lateinit var debugLogView: TextView
     private lateinit var debugScroll: ScrollView
+    private lateinit var nativeStatusView: TextView
+    private lateinit var uiInput: EditText
+    private lateinit var pluginsInput: EditText
+    private lateinit var entryInput: EditText
+    private lateinit var extraInput: EditText
+
     private lateinit var fabButton: TextView
 
     private lateinit var virtualServer: VirtualServer
     private val logLines = ArrayList<String>()
-    private var configDialogShowing = false
     private var backCallback: OnBackInvokedCallback? = null
     private var pageLoaded = false
+    private var loadFailed = false
+    private var jsMenuActive = false
+    private var startupHandled = false
+    private var lastNativeBackMs = 0L
     private var pendingNotifyEvent: Pair<String, JSONObject>? = null
     private var initialized = false
 
@@ -95,7 +109,7 @@ class MainActivity : Activity(), NativeBridge.UiActions {
             return
         }
 
-        initNormal(savedInstanceState)
+        initNormal()
     }
 
     private fun showCrashScreen(trace: String, crashFile: File) {
@@ -125,7 +139,7 @@ class MainActivity : Activity(), NativeBridge.UiActions {
             text = "Сбросить и запустить"
             setOnClickListener {
                 crashFile.delete()
-                initNormal(null)
+                initNormal()
                 onResume()
             }
         })
@@ -144,7 +158,7 @@ class MainActivity : Activity(), NativeBridge.UiActions {
     }
 
     @SuppressLint("SetJavaScriptEnabled")
-    private fun initNormal(savedInstanceState: Bundle?) {
+    private fun initNormal() {
         initialized = true
         WebView.setWebContentsDebuggingEnabled(true)
 
@@ -177,20 +191,28 @@ class MainActivity : Activity(), NativeBridge.UiActions {
         if (!hasStoragePermission()) {
             permissionBanner.visibility = View.VISIBLE
             webView.visibility = View.GONE
+            fabButton.visibility = View.GONE
             return
         }
 
         permissionBanner.visibility = View.GONE
         webView.visibility = View.VISIBLE
+        fabButton.visibility = View.VISIBLE
 
-        val cfg = configManager.load()
-        if (!cfg.isConfigured()) {
-            if (!configDialogShowing) {
-                openConfigEditor(forceRequired = true)
+        if (!startupHandled) {
+            startupHandled = true
+            val cfg = configManager.load()
+            val errors = validateConfig(cfg)
+            if (!cfg.isConfigured) {
+                errors.forEach { log("CONFIG_CHECK", it) }
+                openNativePanel("settings")
+            } else if (errors.isNotEmpty()) {
+                errors.forEach { log("CONFIG_ERR", it) }
+                openNativePanel("logs")
+            } else {
+                loadApp()
             }
-        } else if (webView.url == null) {
-            loadApp()
-        } else if (pageLoaded) {
+        } else if (pageLoaded && !loadFailed) {
             emitToJs("app:resume", JSONObject().put("ts", System.currentTimeMillis()))
         }
     }
@@ -286,47 +308,9 @@ class MainActivity : Activity(), NativeBridge.UiActions {
         }
         rootLayout.addView(permissionBanner)
 
-        debugPanel = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#EE161920"))
-            setPadding(16, 16, 16, 16)
-            visibility = View.GONE
-        }
-
-        val btnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        fun makeActionBtn(label: String, onClick: () -> Unit) = Button(this).apply {
-            text = label
-            textSize = 11f
-            setOnClickListener { onClick() }
-        }
-
-        btnRow.addView(makeActionBtn("Конфиг") { openConfigEditor(forceRequired = false) })
-        btnRow.addView(makeActionBtn("Обновить") { reloadApp() })
-        btnRow.addView(makeActionBtn("Копировать") {
-            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            cm.setPrimaryClip(ClipData.newPlainText("MyEco Logs", logLines.joinToString("\n")))
-            Toast.makeText(this, "Лог скопирован", Toast.LENGTH_SHORT).show()
-        })
-        btnRow.addView(makeActionBtn("Очистить") {
-            logLines.clear()
-            debugLogView.text = ""
-        })
-        btnRow.addView(makeActionBtn("Закрыть") { debugPanel.visibility = View.GONE })
-
-        debugPanel.addView(btnRow)
-
-        debugLogView = TextView(this).apply {
-            setTextColor(Color.parseColor("#E6EDF3"))
-            textSize = 11f
-            typeface = Typeface.MONOSPACE
-            setTextIsSelectable(true)
-            setPadding(8, 16, 8, 16)
-        }
-        debugScroll = ScrollView(this).apply { addView(debugLogView) }
-        debugPanel.addView(debugScroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-
+        buildNativePanel()
         rootLayout.addView(
-            debugPanel,
+            nativePanel,
             FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         )
 
@@ -334,11 +318,12 @@ class MainActivity : Activity(), NativeBridge.UiActions {
             text = "⚙"
             textSize = 15f
             setTextColor(Color.WHITE)
-            setBackgroundColor(Color.parseColor("#8822262F"))
+            setBackgroundColor(Color.parseColor("#AA22262F"))
             setPadding(18, 10, 18, 10)
-            setOnClickListener { showDebugConsole() }
+            setOnClickListener { onFabClick() }
             setOnLongClickListener {
-                openConfigEditor(forceRequired = false)
+                if (nativePanel.visibility == View.VISIBLE) hideNativePanel()
+                else openNativePanel("logs")
                 true
             }
         }
@@ -353,6 +338,249 @@ class MainActivity : Activity(), NativeBridge.UiActions {
         rootLayout.addView(fabButton, fabParams)
 
         setContentView(rootLayout)
+    }
+
+    private fun buildNativePanel() {
+        nativePanel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#0f1115"))
+            setPadding(14, 12, 14, 14)
+            visibility = View.GONE
+        }
+
+        // Верхняя панель переключателя [ Логи | Настройки ] (с запасом справа под ⚙)
+        val tabBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 0, 96, 12)
+        }
+
+        tabLogsBtn = Button(this).apply {
+            text = "Логи"
+            textSize = 13f
+            setOnClickListener { switchNativeTab("logs") }
+        }
+        tabSettingsBtn = Button(this).apply {
+            text = "Настройки"
+            textSize = 13f
+            setOnClickListener { switchNativeTab("settings") }
+        }
+
+        val tabLp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginEnd = 8
+        }
+        tabBar.addView(tabLogsBtn, tabLp)
+        tabBar.addView(tabSettingsBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        nativePanel.addView(tabBar)
+
+        // Контейнер 1: Логи
+        nativeLogsContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        val logActions = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 0, 0, 8)
+        }
+        fun smallBtn(label: String, onClick: () -> Unit) = Button(this).apply {
+            text = label
+            textSize = 11f
+            setOnClickListener { onClick() }
+        }
+        logActions.addView(smallBtn("Обновить UI") { reloadApp() })
+        logActions.addView(smallBtn("Копировать") {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cm.setPrimaryClip(ClipData.newPlainText("MyEco Logs", getLogsSnapshot().joinToString("\n")))
+            Toast.makeText(this, "Лог скопирован", Toast.LENGTH_SHORT).show()
+        })
+        logActions.addView(smallBtn("Очистить") { clearLogs() })
+        nativeLogsContainer.addView(logActions)
+
+        debugLogView = TextView(this).apply {
+            setTextColor(Color.parseColor("#E6EDF3"))
+            textSize = 11f
+            typeface = Typeface.MONOSPACE
+            setTextIsSelectable(true)
+            setPadding(8, 8, 8, 8)
+        }
+        debugScroll = ScrollView(this).apply { addView(debugLogView) }
+        nativeLogsContainer.addView(debugScroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+
+        nativePanel.addView(
+            nativeLogsContainer,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+        )
+
+        // Контейнер 2: Настройки
+        val settingsInner = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(4, 4, 4, 24)
+        }
+
+        nativeStatusView = TextView(this).apply {
+            textSize = 12f
+            setPadding(12, 12, 12, 12)
+            setBackgroundColor(Color.parseColor("#171a21"))
+        }
+        settingsInner.addView(nativeStatusView)
+
+        fun addField(label: String, multiline: Boolean = false): EditText {
+            settingsInner.addView(TextView(this).apply {
+                text = label
+                textSize = 12f
+                setTextColor(Color.parseColor("#8b949e"))
+                setPadding(0, 16, 0, 4)
+            })
+            return EditText(this).apply {
+                setTextColor(Color.WHITE)
+                setBackgroundColor(Color.parseColor("#171a21"))
+                setPadding(16, 14, 16, 14)
+                textSize = 13f
+                if (multiline) {
+                    inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                    minLines = 5
+                    maxLines = 12
+                    typeface = Typeface.MONOSPACE
+                } else {
+                    inputType = InputType.TYPE_CLASS_TEXT
+                    isSingleLine = true
+                }
+                settingsInner.addView(this)
+            }
+        }
+
+        uiInput = addField("Путь к папке UI")
+        pluginsInput = addField("Путь к папке плагинов")
+        entryInput = addField("Стартовый файл UI")
+        extraInput = addField("Доп. конфиг (roots, databases, plugins JSON)", multiline = true)
+
+        val saveBtn = Button(this).apply {
+            text = "Проверить и сохранить"
+            setBackgroundColor(Color.parseColor("#3b82f6"))
+            setTextColor(Color.WHITE)
+            setOnClickListener { saveNativeSettings() }
+        }
+        val saveLp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = 24
+        }
+        settingsInner.addView(saveBtn, saveLp)
+
+        nativeSettingsContainer = ScrollView(this).apply {
+            addView(settingsInner)
+            visibility = View.GONE
+        }
+        nativePanel.addView(
+            nativeSettingsContainer,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+        )
+    }
+
+    private fun populateNativeSettings() {
+        val cfg = configManager.load()
+        uiInput.setText(cfg.uiPath)
+        pluginsInput.setText(cfg.pluginsPath)
+        entryInput.setText(cfg.entryFile)
+        extraInput.setText(cfg.extraJson)
+        updateStatusBanner(validateConfig(cfg))
+    }
+
+    private fun updateStatusBanner(errors: List<String>) {
+        if (errors.isEmpty()) {
+            nativeStatusView.text = "✓ Все пути и index.html найдены"
+            nativeStatusView.setTextColor(Color.parseColor("#3fb950"))
+        } else {
+            nativeStatusView.text = "⚠ Ошибки проверки:\n• " + errors.joinToString("\n• ")
+            nativeStatusView.setTextColor(Color.parseColor("#ff7b72"))
+        }
+    }
+
+    private fun validateConfig(cfg: AppConfig): List<String> {
+        val errors = ArrayList<String>()
+        val uiDir = File(cfg.uiPath)
+        if (cfg.uiPath.isBlank() || !uiDir.exists() || !uiDir.isDirectory) {
+            errors.add("Папка UI не найдена: ${cfg.uiPath}")
+        } else {
+            val entry = File(uiDir, cfg.entryFile.trimStart('/'))
+            if (!entry.exists() || !entry.isFile) {
+                errors.add("Стартовый файл не найден: ${entry.absolutePath}")
+            }
+        }
+        val pluginsDir = File(cfg.pluginsPath)
+        if (cfg.pluginsPath.isBlank() || !pluginsDir.exists() || !pluginsDir.isDirectory) {
+            errors.add("Папка плагинов не найдена: ${cfg.pluginsPath}")
+        }
+        return errors
+    }
+
+    private fun saveNativeSettings() {
+        val next = AppConfig(
+            uiPath = uiInput.text.toString().trim().trimEnd('/'),
+            pluginsPath = pluginsInput.text.toString().trim().trimEnd('/'),
+            entryFile = entryInput.text.toString().trim().ifBlank { AppConfig.DEFAULT_ENTRY_FILE },
+            extraJson = extraInput.text.toString(),
+            isConfigured = true
+        )
+        configManager.save(next)
+        val errors = validateConfig(next)
+        updateStatusBanner(errors)
+        if (errors.isNotEmpty()) {
+            errors.forEach { log("CONFIG_ERR", it) }
+            switchNativeTab("logs")
+            return
+        }
+        hideNativePanel()
+        reloadApp()
+    }
+
+    private fun switchNativeTab(tab: String) {
+        val isLogs = tab != "settings"
+        nativeLogsContainer.visibility = if (isLogs) View.VISIBLE else View.GONE
+        nativeSettingsContainer.visibility = if (isLogs) View.GONE else View.VISIBLE
+
+        tabLogsBtn.setBackgroundColor(Color.parseColor(if (isLogs) "#3b82f6" else "#20242e"))
+        tabLogsBtn.setTextColor(Color.WHITE)
+        tabSettingsBtn.setBackgroundColor(Color.parseColor(if (!isLogs) "#3b82f6" else "#20242e"))
+        tabSettingsBtn.setTextColor(Color.WHITE)
+
+        if (!isLogs) populateNativeSettings()
+    }
+
+    override fun openNativePanel(tab: String) {
+        runOnUiThread {
+            nativePanel.visibility = View.VISIBLE
+            switchNativeTab(tab)
+            updateFabVisual()
+            if (tab != "settings") {
+                debugScroll.post { debugScroll.fullScroll(View.FOCUS_DOWN) }
+            }
+        }
+    }
+
+    private fun hideNativePanel() {
+        runOnUiThread {
+            nativePanel.visibility = View.GONE
+            updateFabVisual()
+        }
+    }
+
+    private fun onFabClick() {
+        if (nativePanel.visibility == View.VISIBLE) {
+            hideNativePanel()
+            return
+        }
+        if (pageLoaded && !loadFailed) {
+            emitToJs("system:menu-toggle", JSONObject())
+        } else {
+            openNativePanel("logs")
+        }
+    }
+
+    override fun setMenuActive(active: Boolean) {
+        jsMenuActive = active
+        updateFabVisual()
+    }
+
+    private fun updateFabVisual() {
+        val active = nativePanel.visibility == View.VISIBLE || jsMenuActive
+        fabButton.setBackgroundColor(Color.parseColor(if (active) "#3b82f6" else "#AA22262F"))
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -380,7 +608,7 @@ class MainActivity : Activity(), NativeBridge.UiActions {
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
-                if (url?.startsWith(VirtualServer.BASE_URL) == true) {
+                if (url?.startsWith(VirtualServer.BASE_URL) == true && !loadFailed) {
                     pageLoaded = true
                     pendingNotifyEvent?.let { (evName, detail) ->
                         pendingNotifyEvent = null
@@ -391,9 +619,10 @@ class MainActivity : Activity(), NativeBridge.UiActions {
 
             override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
                 if (request?.isForMainFrame == true) {
+                    loadFailed = true
+                    pageLoaded = false
                     log("LOAD_ERR", "MainFrame error: ${error?.description} (${request.url})")
-                    showFallbackErrorHtml("Ошибка загрузки UI: ${error?.description}")
-                    showDebugConsole()
+                    openNativePanel("logs")
                 }
             }
 
@@ -406,8 +635,9 @@ class MainActivity : Activity(), NativeBridge.UiActions {
                 val url = request?.url?.toString().orEmpty()
                 log("HTTP_$code", url)
                 if (request?.isForMainFrame == true && code >= 400) {
-                    showFallbackErrorHtml("HTTP $code при загрузке $url")
-                    showDebugConsole()
+                    loadFailed = true
+                    pageLoaded = false
+                    openNativePanel("logs")
                 }
             }
         }
@@ -416,8 +646,9 @@ class MainActivity : Activity(), NativeBridge.UiActions {
             override fun onConsoleMessage(cm: ConsoleMessage): Boolean {
                 val lvl = cm.messageLevel().name
                 log("CONSOLE_$lvl", "${cm.message()} (${cm.sourceId()}:${cm.lineNumber()})")
-                if (cm.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
-                    showDebugConsole()
+                if (cm.messageLevel() == ConsoleMessage.MessageLevel.ERROR && !pageLoaded) {
+                    loadFailed = true
+                    openNativePanel("logs")
                 }
                 return true
             }
@@ -467,18 +698,24 @@ class MainActivity : Activity(), NativeBridge.UiActions {
             super.onBackPressed()
             return
         }
-        if (debugPanel.visibility == View.VISIBLE) {
-            debugPanel.visibility = View.GONE
-            return
-        }
         dispatchBackToJs()
     }
 
     private fun dispatchBackToJs() {
-        if (debugPanel.visibility == View.VISIBLE) {
-            debugPanel.visibility = View.GONE
+        if (nativePanel.visibility == View.VISIBLE) {
+            if (pageLoaded && !loadFailed) {
+                hideNativePanel()
+                return
+            }
+            handleNativeDoubleBack()
             return
         }
+
+        if (!pageLoaded || loadFailed) {
+            handleNativeDoubleBack()
+            return
+        }
+
         webView.evaluateJavascript(
             """
             (function(){
@@ -489,151 +726,67 @@ class MainActivity : Activity(), NativeBridge.UiActions {
             """.trimIndent()
         ) { handled ->
             if (handled != "true") {
-                if (webView.canGoBack()) webView.goBack()
-                else finish()
+                finish()
             }
+        }
+    }
+
+    private fun handleNativeDoubleBack() {
+        val now = System.currentTimeMillis()
+        if (now - lastNativeBackMs < 2000) {
+            finish()
+        } else {
+            lastNativeBackMs = now
+            Toast.makeText(this, "Нажмите Назад ещё раз для выхода", Toast.LENGTH_SHORT).show()
         }
     }
 
     private fun loadApp() {
         val cfg = configManager.load()
-        if (!cfg.isConfigured()) {
-            openConfigEditor(forceRequired = true)
+        val errors = validateConfig(cfg)
+        if (errors.isNotEmpty()) {
+            errors.forEach { log("CONFIG_ERR", it) }
+            openNativePanel("logs")
             return
         }
+        loadFailed = false
         pageLoaded = false
+        jsMenuActive = false
+        updateFabVisual()
         val entry = cfg.entryFile.trimStart('/')
         val url = "${VirtualServer.BASE_URL}/ui/$entry"
         log("INFO", "Loading: $url")
         webView.loadUrl(url)
     }
 
-    private fun showFallbackErrorHtml(reason: String) {
-        val cfg = configManager.load()
-        val html = """
-            <!doctype html>
-            <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-            <style>
-              body{background:#0f1115;color:#e6edf3;font-family:sans-serif;padding:20px;line-height:1.5}
-              code{background:#1e222a;padding:2px 6px;border-radius:4px;word-break:break-all}
-              button{background:#2f81f7;color:#fff;border:0;padding:10px 16px;border-radius:6px;margin:6px 6px 0 0;font-size:14px}
-            </style></head><body>
-              <h3>Не удалось загрузить интерфейс</h3>
-              <p>$reason</p>
-              <p>UI: <code>${cfg.uiPath}/${cfg.entryFile}</code><br>Plugins: <code>${cfg.pluginsPath}</code></p>
-              <button onclick="Native.call('config.openEditor')">Настроить конфиг</button>
-              <button onclick="Native.call('system.reload')">Повторить</button>
-              <button onclick="Native.call('system.showDebug')">Консоль</button>
-              <script src="https://app.local/__core/bridge.js"></script>
-            </body></html>
-        """.trimIndent()
-        webView.loadDataWithBaseURL(VirtualServer.BASE_URL, html, "text/html", "utf-8", null)
-    }
-
-    override fun openConfigEditor() {
-        openConfigEditor(forceRequired = !configManager.load().isConfigured())
-    }
-
-    private fun openConfigEditor(forceRequired: Boolean) {
-        if (configDialogShowing) return
-        configDialogShowing = true
-
-        val current = configManager.load()
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(40, 24, 40, 16)
-        }
-
-        fun addField(label: String, initial: String, hintText: String, multiline: Boolean = false): EditText {
-            container.addView(TextView(this).apply {
-                text = label
-                textSize = 13f
-                setPadding(0, 16, 0, 4)
-            })
-            return EditText(this).apply {
-                setText(initial)
-                hint = hintText
-                textSize = 13f
-                if (multiline) {
-                    inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
-                    minLines = 5
-                    maxLines = 10
-                    typeface = Typeface.MONOSPACE
-                } else {
-                    inputType = InputType.TYPE_CLASS_TEXT
-                    isSingleLine = true
-                }
-                container.addView(this)
-            }
-        }
-
-        val uiInput = addField("Путь к папке UI *", current.uiPath, "/sdcard/MyEco/ui")
-        val pluginsInput = addField("Путь к папке плагинов *", current.pluginsPath, "/sdcard/MyEco/plugins")
-        val entryInput = addField("Стартовый файл", current.entryFile, "index.html")
-        val extraInput = addField("Доп. конфиг (roots, databases, plugins JSON)", current.extraJson, "{}", multiline = true)
-
-        val scroll = ScrollView(this).apply { addView(container) }
-
-        val dialog = AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-            .setTitle(if (forceRequired) "Настройка MyEco (первый запуск)" else "Конфиг MyEco")
-            .setView(scroll)
-            .setCancelable(!forceRequired)
-            .setPositiveButton("Сохранить", null)
-            .apply {
-                if (!forceRequired) {
-                    setNegativeButton("Отмена") { d, _ -> d.dismiss() }
-                }
-            }
-            .create()
-
-        dialog.setOnDismissListener { configDialogShowing = false }
-        dialog.show()
-
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-            val uiPath = uiInput.text.toString().trim()
-            val pluginsPath = pluginsInput.text.toString().trim()
-            if (uiPath.isBlank() || pluginsPath.isBlank()) {
-                Toast.makeText(this, "Укажите пути к UI и плагинам", Toast.LENGTH_SHORT).show()
-                return@setOnClickListener
-            }
-            File(uiPath).mkdirs()
-            File(pluginsPath).mkdirs()
-
-            configManager.save(
-                AppConfig(
-                    uiPath = uiPath,
-                    pluginsPath = pluginsPath,
-                    entryFile = entryInput.text.toString().trim().ifBlank { "index.html" },
-                    extraJson = extraInput.text.toString()
-                )
-            )
-            dialog.dismiss()
-            reloadApp()
-        }
-    }
-
     override fun reloadApp() {
         scope.launch {
             dbManager.rollbackAll()
             webView.clearCache(true)
+            hideNativePanel()
             loadApp()
         }
     }
 
-    override fun showDebugConsole() {
-        runOnUiThread {
-            debugPanel.visibility = View.VISIBLE
-            debugScroll.post { debugScroll.fullScroll(View.FOCUS_DOWN) }
-        }
+    override fun getLogsSnapshot(): List<String> = synchronized(logLines) { logLines.toList() }
+
+    override fun clearLogs() {
+        synchronized(logLines) { logLines.clear() }
+        runOnUiThread { debugLogView.text = "" }
     }
 
     override fun log(level: String, message: String) {
         val ts = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
         val line = "[$ts][$level] $message"
-        runOnUiThread {
-            if (logLines.size > 300) logLines.removeAt(0)
+        synchronized(logLines) {
+            if (logLines.size > 400) logLines.removeAt(0)
             logLines.add(line)
-            debugLogView.text = logLines.joinToString("\n")
+        }
+        runOnUiThread {
+            debugLogView.text = getLogsSnapshot().joinToString("\n")
+        }
+        if (pageLoaded && !loadFailed) {
+            emitToJs("native:log", JSONObject().put("line", line).put("level", level))
         }
     }
 

@@ -30,9 +30,11 @@ class NativeBridge(
     private val uiActions: UiActions
 ) {
     interface UiActions {
-        fun openConfigEditor()
+        fun openNativePanel(tab: String)
         fun reloadApp()
-        fun showDebugConsole()
+        fun setMenuActive(active: Boolean)
+        fun getLogsSnapshot(): List<String>
+        fun clearLogs()
         fun log(level: String, message: String)
     }
 
@@ -65,8 +67,26 @@ class NativeBridge(
     private suspend fun dispatch(method: String, params: JSONObject): Any {
         return when (method) {
             "config.get" -> configManager.load().toJson()
+            "config.save" -> {
+                val cur = configManager.load()
+                val extraStr = when {
+                    params.has("extra") -> params.getJSONObject("extra").toString(2)
+                    params.has("extraJson") -> params.getString("extraJson")
+                    else -> cur.extraJson
+                }
+                configManager.save(
+                    AppConfig(
+                        uiPath = params.optString("uiPath", cur.uiPath),
+                        pluginsPath = params.optString("pluginsPath", cur.pluginsPath),
+                        entryFile = params.optString("entryFile", cur.entryFile),
+                        extraJson = extraStr,
+                        isConfigured = true
+                    )
+                )
+                JSONObject().put("ok", true)
+            }
             "config.openEditor" -> {
-                webView.post { uiActions.openConfigEditor() }
+                webView.post { uiActions.openNativePanel("settings") }
                 JSONObject().put("ok", true)
             }
 
@@ -160,7 +180,21 @@ class NativeBridge(
                 JSONObject().put("ok", true)
             }
             "system.showDebug" -> {
-                webView.post { uiActions.showDebugConsole() }
+                webView.post { uiActions.openNativePanel("logs") }
+                JSONObject().put("ok", true)
+            }
+            "system.setMenuActive" -> {
+                val active = params.optBoolean("active", false)
+                webView.post { uiActions.setMenuActive(active) }
+                JSONObject().put("ok", true)
+            }
+            "system.getLogs" -> {
+                val arr = JSONArray()
+                uiActions.getLogsSnapshot().forEach { arr.put(it) }
+                JSONObject().put("logs", arr)
+            }
+            "system.clearLogs" -> {
+                uiActions.clearLogs()
                 JSONObject().put("ok", true)
             }
             "system.share" -> {
