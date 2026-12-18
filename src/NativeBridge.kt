@@ -26,6 +26,7 @@ class NativeBridge(
     private val dbManager: DbManager,
     private val fsHelper: FsHelper,
     private val notifyHelper: NotificationHelper,
+    private val intentHelper: IntentHelper,
     private val uiActions: UiActions
 ) {
     interface UiActions {
@@ -144,6 +145,10 @@ class NativeBridge(
             "notify.getActive" -> JSONObject().put("notifications", notifyHelper.getActive())
             "notify.schedule" -> notifyHelper.schedule(params)
             "notify.cancelScheduled" -> notifyHelper.cancelScheduled(params.getInt("id"))
+
+            "intent.start" -> intentHelper.startIntent(params)
+            "intent.queryApps" -> intentHelper.queryApps(params)
+            "intent.isInstalled" -> JSONObject().put("installed", intentHelper.isInstalled(params.getString("packageName")))
 
             "system.toast" -> {
                 val text = params.optString("text", "")

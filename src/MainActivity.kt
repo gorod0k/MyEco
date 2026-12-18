@@ -56,6 +56,7 @@ class MainActivity : Activity(), NativeBridge.UiActions {
     private lateinit var configManager: ConfigManager
     private lateinit var fsHelper: FsHelper
     private lateinit var notifyHelper: NotificationHelper
+    private lateinit var intentHelper: IntentHelper
     private val dbManager = DbManager()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
@@ -150,6 +151,7 @@ class MainActivity : Activity(), NativeBridge.UiActions {
         configManager = ConfigManager(this)
         fsHelper = FsHelper(this)
         notifyHelper = NotificationHelper(this)
+        intentHelper = IntentHelper(this)
         virtualServer = VirtualServer(
             configProvider = { configManager.load() },
             logger = { lvl, msg -> log(lvl, msg) }
@@ -188,6 +190,8 @@ class MainActivity : Activity(), NativeBridge.UiActions {
             }
         } else if (webView.url == null) {
             loadApp()
+        } else if (pageLoaded) {
+            emitToJs("app:resume", JSONObject().put("ts", System.currentTimeMillis()))
         }
     }
 
@@ -364,7 +368,9 @@ class MainActivity : Activity(), NativeBridge.UiActions {
             cacheMode = WebSettings.LOAD_DEFAULT
         }
 
-        val bridge = NativeBridge(this, webView, scope, configManager, dbManager, fsHelper, notifyHelper, this)
+        val bridge = NativeBridge(
+            this, webView, scope, configManager, dbManager, fsHelper, notifyHelper, intentHelper, this
+        )
         webView.addJavascriptInterface(bridge, "__MyEcoRaw")
 
         webView.webViewClient = object : WebViewClient() {
