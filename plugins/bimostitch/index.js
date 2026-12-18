@@ -53,6 +53,14 @@ export async function init(api) {
     return path.split('/').pop() || path;
   }
 
+  async function waitStableFile(path) {
+    const s1 = await api.native.call('fs.stat', { path });
+    if (!s1.exists || s1.isDir || s1.size <= 0) return false;
+    await new Promise((r) => setTimeout(r, 300));
+    const s2 = await api.native.call('fs.stat', { path });
+    return s2.exists && !s2.isDir && s2.size > 0 && s2.size === s1.size;
+  }
+
   async function detectBimostitchTarget(preferredPkg) {
     if (preferredPkg) {
       const appsRes = await api.native.call('intent.queryApps', {
@@ -97,7 +105,6 @@ export async function init(api) {
       return;
     }
 
-    // Сохраняем порядок как в текущем отсортированном списке
     const orderedSet = new Set(paths);
     const orderedPaths = api.browser.getSortedOpenableFiles()
       .map((f) => f.path)
@@ -141,8 +148,16 @@ export async function init(api) {
   async function findClosestPanorama(job) {
     const res = await api.native.call('fs.listDir', { path: job.panoDir });
     const minTs = Math.floor(job.sentAt / 1000) * 1000;
+    const srcSet = new Set(job.sourcePaths);
+
     const candidates = (res.items || [])
-      .filter((item) => !item.isDir && IMAGE_EXTS.has(getExt(item.name)) && item.mtime >= minTs)
+      .filter((item) =>
+        !item.isDir &&
+        item.size > 0 &&
+        !srcSet.has(item.path) &&
+        IMAGE_EXTS.has(getExt(item.name)) &&
+        item.mtime >= minTs
+      )
       .sort((a, b) => a.mtime - b.mtime);
 
     return candidates[0] || null;
@@ -172,6 +187,11 @@ export async function init(api) {
   }
 
   async function applyPanoramaPostProcess(job, panoFile) {
+    const stable = await waitStableFile(panoFile.path);
+    if (!stable) {
+      throw new Error('Файл панорамы ещё записывается или недоступен');
+    }
+
     const targetName = buildTargetName(job, panoFile);
     const newPanoPath = panoFile.name === targetName
       ? panoFile.path
@@ -182,10 +202,17 @@ export async function init(api) {
     }
 
     await api.native.call('fs.mkdir', { path: job.trashDir });
+    const trashStat = await api.native.call('fs.stat', { path: job.trashDir });
+    if (!trashStat.exists || !trashStat.isDir) {
+      throw new Error(`Не удалось создать папку корзины: ${job.trashDir}`);
+    }
+
     const movedSources = [];
     for (const src of job.sourcePaths) {
       const ex = await api.native.call('fs.exists', { path: src });
       if (!ex.exists) continue;
+      const srcDir = src.replace(/\/[^/]+$/, '');
+      if (srcDir === job.trashDir) continue;
       const trashPath = await uniqueDestPath(job.trashDir, baseName(src));
       await api.native.call('fs.move', { from: src, to: trashPath, overwrite: false });
       movedSources.push(trashPath);
@@ -210,6 +237,9 @@ export async function init(api) {
     try {
       const panoFile = await findClosestPanorama(job);
       if (!panoFile) return;
+
+      const stable = await waitStableFile(panoFile.path);
+      if (!stable) return;
 
       const cfg = loadSettings();
       if (cfg.autoProcess) {
@@ -238,11 +268,12 @@ export async function init(api) {
         <button class="btn sm" id="bm-close">✕</button>
       </div>
       <div class="modal-body">
+        <img src="${api.native.mediaUrl(panoFile.path, 600)}" style="width:100%;max-height:180px;object-fit:contain;background:#090b0e;border-radius:6px">
         <div style="font-size:12px;color:var(--muted)">Найден файл:</div>
         <div style="font-size:13px;word-break:break-all">${panoFile.name}</div>
         <div style="font-size:12px;color:var(--muted)">Новое имя:</div>
         <div style="font-size:13px;color:#93c5fd;word-break:break-all">${newName}</div>
-        <div style="font-size:12px;color:var(--muted)">Исходников в корзину (${job.trashDir}): ${job.sourcePaths.length}</div>
+        <div style="font-size:12px;color:var(--muted)">Переместить в корзину (${job.trashDir}): ${job.sourcePaths.length} шт.</div>
         <div class="controls-group" style="margin-top:8px">
           <button class="btn primary" id="bm-apply">Переименовать и в корзину</button>
           <button class="btn" id="bm-discard">Отменить задачу</button>
@@ -295,7 +326,7 @@ export async function init(api) {
         <input class="input" id="bms-pkg" placeholder="com.facebook.rethinkvision.Bimostitch.pro" value="${cfg.packageName}">
         <label style="display:flex;align-items:center;gap:8px;font-size:13px;margin-top:4px">
           <input type="checkbox" id="bms-auto" ${cfg.autoProcess ? 'checked' : ''}>
-          Переименовывать и удалять автоматически при возврате
+          Переименовывать и переносить автоматически при возврате
         </label>
         <div class="controls-group" style="margin-top:8px">
           <button class="btn primary" id="bms-save">Сохранить</button>
@@ -324,7 +355,6 @@ export async function init(api) {
     };
   }
 
-  // Кнопка в панели массового выделения
   api.slots.register('browser:bulk-actions', ({ paths }) => {
     const imgs = paths.filter((p) => IMAGE_EXTS.has(getExt(p)));
     if (imgs.length < 2) return null;

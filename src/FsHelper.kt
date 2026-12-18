@@ -65,6 +65,9 @@ class FsHelper(private val context: Context) {
         val src = File(from)
         val dst = File(to)
         require(src.exists()) { "Source not found: $from" }
+        if (src.canonicalFile == dst.canonicalFile) {
+            return JSONObject().put("ok", true).put("path", dst.absolutePath)
+        }
         if (dst.exists() && !overwrite) throw IllegalStateException("Destination already exists: $to")
         dst.parentFile?.let { if (!it.exists()) it.mkdirs() }
         if (src.isDirectory) {
@@ -79,18 +82,32 @@ class FsHelper(private val context: Context) {
         val src = File(from)
         val dst = File(to)
         require(src.exists()) { "Source not found: $from" }
+        if (src.canonicalFile == dst.canonicalFile) {
+            return JSONObject().put("ok", true).put("path", dst.absolutePath)
+        }
         if (dst.exists()) {
             if (!overwrite) throw IllegalStateException("Destination already exists: $to")
             if (dst.isDirectory) dst.deleteRecursively() else dst.delete()
         }
-        dst.parentFile?.let { if (!it.exists()) it.mkdirs() }
+        dst.parentFile?.let {
+            if (!it.exists() && !it.mkdirs() && !it.exists()) {
+                throw IllegalStateException("Cannot create destination directory: ${it.absolutePath}")
+            }
+        }
         if (!src.renameTo(dst)) {
             if (src.isDirectory) {
                 src.copyRecursively(dst, overwrite = true)
                 src.deleteRecursively()
             } else {
+                val srcLen = src.length()
                 src.copyTo(dst, overwrite = true)
-                src.delete()
+                if (!dst.exists() || dst.length() != srcLen) {
+                    dst.delete()
+                    throw IllegalStateException("Move verification failed (size mismatch): $to")
+                }
+                if (!src.delete()) {
+                    throw IllegalStateException("Copied to $to, but failed to remove source: $from")
+                }
             }
         }
         return JSONObject().put("ok", true).put("path", dst.absolutePath)
