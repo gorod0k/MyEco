@@ -1,7 +1,12 @@
+import java.util.Base64
+
 plugins {
     id("com.android.application") version "8.9.1"
     id("org.jetbrains.kotlin.android") version "2.1.10"
 }
+
+val runNum = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 2
+val appVersionCode = maxOf(2, runNum)
 
 android {
     namespace = "com.myeco.app"
@@ -11,13 +16,34 @@ android {
         applicationId = "com.myeco.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = appVersionCode
+        versionName = "0.2.$appVersionCode"
+    }
+
+    signingConfigs {
+        val ksB64 = System.getenv("KEYSTORE_BASE64")
+        if (!ksB64.isNullOrBlank()) {
+            create("persistent") {
+                val ksFile = file("${layout.buildDirectory.get().asFile}/release.keystore")
+                ksFile.parentFile.mkdirs()
+                ksFile.writeBytes(Base64.getDecoder().decode(ksB64.trim()))
+                storeFile = ksFile
+                storePassword = System.getenv("KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("KEY_ALIAS")
+                keyPassword = System.getenv("KEY_PASSWORD")
+            }
+        }
     }
 
     buildTypes {
+        debug {
+            val persistent = signingConfigs.findByName("persistent")
+            if (persistent != null) signingConfig = persistent
+        }
         release {
             isMinifyEnabled = false
+            val persistent = signingConfigs.findByName("persistent")
+            if (persistent != null) signingConfig = persistent
         }
     }
 

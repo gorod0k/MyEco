@@ -1,6 +1,6 @@
 package com.myeco.app
 
-import android.content.Context
+import android.app.Activity
 import android.content.Intent
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -17,11 +17,13 @@ import org.json.JSONObject
 import java.io.File
 
 class NativeBridge(
-    private val context: Context,
+    private val activity: Activity,
     private val webView: WebView,
     private val scope: CoroutineScope,
     private val configManager: ConfigManager,
     private val dbManager: DbManager,
+    private val fsHelper: FsHelper,
+    private val notifyHelper: NotificationHelper,
     private val uiActions: UiActions
 ) {
     interface UiActions {
@@ -57,33 +59,52 @@ class NativeBridge(
         }
     }
 
-    private fun dispatch(method: String, params: JSONObject): Any {
+    private suspend fun dispatch(method: String, params: JSONObject): Any {
         return when (method) {
+            // --- CONFIG ---
             "config.get" -> configManager.load().toJson()
             "config.openEditor" -> {
                 webView.post { uiActions.openConfigEditor() }
                 JSONObject().put("ok", true)
             }
 
-            "fs.listDir" -> listDir(params.getString("path"))
-            "fs.stat" -> stat(params.getString("path"))
+            // --- FILESYSTEM ---
+            "fs.listDir" -> fsHelper.listDir(params.getString("path"))
+            "fs.stat" -> fsHelper.stat(params.getString("path"))
             "fs.exists" -> JSONObject().put("exists", File(params.getString("path")).exists())
             "fs.mkdir" -> {
                 val f = File(params.getString("path"))
-                val ok = f.exists() || f.mkdirs()
-                JSONObject().put("ok", ok)
+                JSONObject().put("ok", f.exists() || f.mkdirs())
             }
-            "fs.readText" -> {
-                val f = File(params.getString("path"))
-                JSONObject().put("text", f.readText(Charsets.UTF_8))
-            }
+            "fs.readText" -> JSONObject().put("text", File(params.getString("path")).readText(Charsets.UTF_8))
             "fs.writeText" -> {
                 val f = File(params.getString("path"))
                 f.parentFile?.let { if (!it.exists()) it.mkdirs() }
                 f.writeText(params.getString("text"), Charsets.UTF_8)
                 JSONObject().put("ok", true)
             }
+            "fs.appendText" -> fsHelper.appendText(params.getString("path"), params.getString("text"))
+            "fs.readBase64" -> fsHelper.readBase64(params.getString("path"))
+            "fs.writeBase64" -> fsHelper.writeBase64(params.getString("path"), params.getString("base64"))
+            "fs.copy" -> fsHelper.copy(
+                params.getString("from"),
+                params.getString("to"),
+                params.optBoolean("overwrite", false)
+            )
+            "fs.move" -> fsHelper.move(
+                params.getString("from"),
+                params.getString("to"),
+                params.optBoolean("overwrite", false)
+            )
+            "fs.delete" -> fsHelper.delete(params.getString("path"), params.optBoolean("recursive", false))
+            "fs.hash" -> fsHelper.hash(params.getString("path"), params.optString("algo", "SHA-256"))
+            "fs.walk" -> fsHelper.walk(params)
+            "fs.mediaScan" -> fsHelper.mediaScan(params.getJSONArray("paths"))
+            "fs.diskSpace" -> fsHelper.diskSpace(params.optString("path", "/sdcard"))
+            "fs.zip" -> fsHelper.zip(params.getJSONArray("sources"), params.getString("destZip"))
+            "fs.unzip" -> fsHelper.unzip(params.getString("zipPath"), params.getString("destDir"))
 
+            // --- SQLITE ---
             "db.open" -> {
                 dbManager.open(params.getString("alias"), params.getString("path"))
                 JSONObject().put("ok", true)
@@ -92,32 +113,45 @@ class NativeBridge(
                 dbManager.close(params.getString("alias"))
                 JSONObject().put("ok", true)
             }
-            "db.query" -> {
-                val rows = dbManager.query(
-                    params.getString("alias"),
-                    params.getString("sql"),
-                    params.optJSONArray("params")
-                )
-                JSONObject().put("rows", rows)
-            }
+            "db.begin" -> dbManager.begin(params.getString("alias"))
+            "db.commit" -> dbManager.commit(params.getString("alias"))
+            "db.rollback" -> dbManager.rollback(params.getString("alias"))
+            "db.inTransaction" -> dbManager.inTransaction(params.getString("alias"))
+            "db.query" -> JSONObject().put(
+                "rows",
+                dbManager.query(params.getString("alias"), params.getString("sql"), params.optJSONArray("params"))
+            )
             "db.execute" -> dbManager.execute(
                 params.getString("alias"),
                 params.getString("sql"),
                 params.optJSONArray("params")
             )
-            "db.transaction" -> {
-                val results = dbManager.transaction(
-                    params.getString("alias"),
-                    params.getJSONArray("statements")
-                )
-                JSONObject().put("results", results)
-            }
+            "db.transaction" -> JSONObject().put(
+                "results",
+                dbManager.transaction(params.getString("alias"), params.getJSONArray("statements"))
+            )
+            "db.backup" -> dbManager.backup(params.getString("alias"), params.getString("destPath"))
+            "db.schema" -> dbManager.schema(params.getString("alias"))
+            "db.listOpen" -> JSONObject().put("databases", dbManager.listOpen())
 
+            // --- MEDIA & EXIF ---
             "media.getExif" -> getExif(params.getString("path"))
 
+            // --- NOTIFICATIONS ---
+            "notify.hasPermission" -> JSONObject().put("granted", notifyHelper.hasPermission())
+            "notify.requestPermission" -> notifyHelper.requestPermission(activity)
+            "notify.createChannel" -> notifyHelper.createChannel(params)
+            "notify.show" -> notifyHelper.show(params)
+            "notify.cancel" -> notifyHelper.cancel(params.getInt("id"))
+            "notify.cancelAll" -> notifyHelper.cancelAll()
+            "notify.getActive" -> JSONObject().put("notifications", notifyHelper.getActive())
+            "notify.schedule" -> notifyHelper.schedule(params)
+            "notify.cancelScheduled" -> notifyHelper.cancelScheduled(params.getInt("id"))
+
+            // --- SYSTEM ---
             "system.toast" -> {
                 val text = params.optString("text", "")
-                webView.post { Toast.makeText(context, text, Toast.LENGTH_SHORT).show() }
+                webView.post { Toast.makeText(activity, text, Toast.LENGTH_SHORT).show() }
                 JSONObject().put("ok", true)
             }
             "system.reload" -> {
@@ -139,32 +173,6 @@ class NativeBridge(
 
             else -> throw IllegalArgumentException("Unknown native method: $method")
         }
-    }
-
-    private fun listDir(path: String): JSONObject {
-        val dir = File(path)
-        require(dir.exists() && dir.isDirectory) { "Directory not found: $path" }
-        val arr = JSONArray()
-        dir.listFiles()?.forEach { f ->
-            arr.put(
-                JSONObject()
-                    .put("name", f.name)
-                    .put("path", f.absolutePath)
-                    .put("isDir", f.isDirectory)
-                    .put("size", if (f.isDirectory) 0L else f.length())
-                    .put("mtime", f.lastModified())
-            )
-        }
-        return JSONObject().put("path", dir.absolutePath).put("items", arr)
-    }
-
-    private fun stat(path: String): JSONObject {
-        val f = File(path)
-        return JSONObject()
-            .put("exists", f.exists())
-            .put("isDir", f.isDirectory)
-            .put("size", if (f.exists() && f.isFile) f.length() else 0L)
-            .put("mtime", if (f.exists()) f.lastModified() else 0L)
     }
 
     private fun getExif(path: String): JSONObject {
@@ -202,7 +210,7 @@ class NativeBridge(
         for (i in 0 until paths.length()) {
             val f = File(paths.getString(i))
             if (f.exists()) {
-                uris.add(FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", f))
+                uris.add(FileProvider.getUriForFile(activity, "${activity.packageName}.fileprovider", f))
             }
         }
         if (uris.isEmpty()) return
@@ -220,19 +228,19 @@ class NativeBridge(
         }
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
         webView.post {
-            context.startActivity(Intent.createChooser(intent, "Поделиться").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            activity.startActivity(Intent.createChooser(intent, "Поделиться"))
         }
     }
 
     private fun openExternal(path: String) {
         val f = File(path)
         if (!f.exists()) return
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", f)
+        val uri = FileProvider.getUriForFile(activity, "${activity.packageName}.fileprovider", f)
         val intent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, "image/*")
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        webView.post { context.startActivity(intent) }
+        webView.post { activity.startActivity(intent) }
     }
 
     private fun sendResult(id: String, ok: Boolean, payload: Any) {

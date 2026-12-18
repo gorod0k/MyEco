@@ -3,6 +3,14 @@ name: Build MyEco APK
 on:
   push:
     branches: [ main, master ]
+    paths:
+      - 'src/**'
+      - 'res/**'
+      - 'build.gradle.kts'
+      - 'settings.gradle.kts'
+      - 'gradle.properties'
+      - 'AndroidManifest.xml'
+      - '.github/workflows/build-apk.yml'
   workflow_dispatch:
 
 jobs:
@@ -25,10 +33,15 @@ jobs:
           gradle-version: '8.11.1'
 
       - name: Build Debug APK
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: gradle assembleDebug --no-daemon
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: MyEco-debug-apk
+          name: MyEco-v0.2.${{ github.run_number }}
           path: build/outputs/apk/debug/*.apk

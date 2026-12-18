@@ -20,6 +20,8 @@ import android.text.InputType
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowInsets
+import android.view.WindowInsetsController
 import android.webkit.ConsoleMessage
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -41,6 +43,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import org.json.JSONObject
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -49,6 +53,8 @@ import java.util.Locale
 class MainActivity : Activity(), NativeBridge.UiActions {
 
     private lateinit var configManager: ConfigManager
+    private lateinit var fsHelper: FsHelper
+    private lateinit var notifyHelper: NotificationHelper
     private val dbManager = DbManager()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
@@ -64,6 +70,8 @@ class MainActivity : Activity(), NativeBridge.UiActions {
     private val logLines = ArrayList<String>()
     private var configDialogShowing = false
     private var backCallback: OnBackInvokedCallback? = null
+    private var pageLoaded = false
+    private var pendingNotifyEvent: Pair<String, JSONObject>? = null
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -71,14 +79,24 @@ class MainActivity : Activity(), NativeBridge.UiActions {
         WebView.setWebContentsDebuggingEnabled(true)
 
         configManager = ConfigManager(this)
+        fsHelper = FsHelper(this)
+        notifyHelper = NotificationHelper(this)
         virtualServer = VirtualServer(
             configProvider = { configManager.load() },
             logger = { lvl, msg -> log(lvl, msg) }
         )
 
+        setupSystemBars()
         buildUi()
+        setupInsets()
         setupWebView()
         setupBackNavigation()
+        captureNotificationIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        if (intent != null) captureNotificationIntent(intent)
     }
 
     override fun onResume() {
@@ -106,15 +124,52 @@ class MainActivity : Activity(), NativeBridge.UiActions {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && backCallback != null) {
             onBackInvokedDispatcher.unregisterOnBackInvokedCallback(backCallback!!)
         }
-        dbManager.closeAll()
+        dbManager.closeAllSync()
         scope.cancel()
         webView.destroy()
         super.onDestroy()
     }
 
+    private fun setupSystemBars() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            window.insetsController?.setSystemBarsAppearance(
+                0,
+                WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                    WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+            )
+        }
+        @Suppress("DEPRECATION")
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+            window.statusBarColor = Color.parseColor("#0f1115")
+            window.navigationBarColor = Color.parseColor("#0f1115")
+        }
+    }
+
+    private fun setupInsets() {
+        rootLayout.setOnApplyWindowInsetsListener { v, insets ->
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val bars = insets.getInsets(
+                    WindowInsets.Type.systemBars() or
+                        WindowInsets.Type.displayCutout() or
+                        WindowInsets.Type.ime()
+                )
+                v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            } else {
+                @Suppress("DEPRECATION")
+                v.setPadding(
+                    insets.systemWindowInsetLeft,
+                    insets.systemWindowInsetTop,
+                    insets.systemWindowInsetRight,
+                    insets.systemWindowInsetBottom
+                )
+            }
+            insets
+        }
+    }
+
     private fun buildUi() {
         rootLayout = FrameLayout(this).apply {
-            setBackgroundColor(Color.parseColor("#111317"))
+            setBackgroundColor(Color.parseColor("#0f1115"))
         }
 
         webView = WebView(this)
@@ -127,7 +182,7 @@ class MainActivity : Activity(), NativeBridge.UiActions {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             setPadding(48, 48, 48, 48)
-            setBackgroundColor(Color.parseColor("#111317"))
+            setBackgroundColor(Color.parseColor("#0f1115"))
             visibility = View.GONE
 
             addView(TextView(this@MainActivity).apply {
@@ -153,14 +208,14 @@ class MainActivity : Activity(), NativeBridge.UiActions {
         debugPanel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.parseColor("#EE161920"))
-            setPadding(24, 48, 24, 24)
+            setPadding(16, 16, 16, 16)
             visibility = View.GONE
         }
 
         val btnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         fun makeActionBtn(label: String, onClick: () -> Unit) = Button(this).apply {
             text = label
-            textSize = 12f
+            textSize = 11f
             setOnClickListener { onClick() }
         }
 
@@ -186,13 +241,8 @@ class MainActivity : Activity(), NativeBridge.UiActions {
             setTextIsSelectable(true)
             setPadding(8, 16, 8, 16)
         }
-        debugScroll = ScrollView(this).apply {
-            addView(debugLogView)
-        }
-        debugPanel.addView(
-            debugScroll,
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
-        )
+        debugScroll = ScrollView(this).apply { addView(debugLogView) }
+        debugPanel.addView(debugScroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
         rootLayout.addView(
             debugPanel,
@@ -201,10 +251,10 @@ class MainActivity : Activity(), NativeBridge.UiActions {
 
         fabButton = TextView(this).apply {
             text = "⚙"
-            textSize = 16f
+            textSize = 15f
             setTextColor(Color.WHITE)
             setBackgroundColor(Color.parseColor("#8822262F"))
-            setPadding(22, 12, 22, 12)
+            setPadding(18, 10, 18, 10)
             setOnClickListener { showDebugConsole() }
             setOnLongClickListener {
                 openConfigEditor(forceRequired = false)
@@ -216,8 +266,8 @@ class MainActivity : Activity(), NativeBridge.UiActions {
             ViewGroup.LayoutParams.WRAP_CONTENT,
             Gravity.TOP or Gravity.END
         ).apply {
-            topMargin = 32
-            rightMargin = 20
+            topMargin = 10
+            rightMargin = 10
         }
         rootLayout.addView(fabButton, fabParams)
 
@@ -237,22 +287,26 @@ class MainActivity : Activity(), NativeBridge.UiActions {
             cacheMode = WebSettings.LOAD_DEFAULT
         }
 
-        val bridge = NativeBridge(this, webView, scope, configManager, dbManager, this)
+        val bridge = NativeBridge(this, webView, scope, configManager, dbManager, fsHelper, notifyHelper, this)
         webView.addJavascriptInterface(bridge, "__MyEcoRaw")
 
         webView.webViewClient = object : WebViewClient() {
-            override fun shouldInterceptRequest(
-                view: WebView?,
-                request: WebResourceRequest
-            ): WebResourceResponse? {
+            override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest): WebResourceResponse? {
                 return virtualServer.handle(request)
             }
 
-            override fun onReceivedError(
-                view: WebView?,
-                request: WebResourceRequest?,
-                error: WebResourceError?
-            ) {
+            override fun onPageFinished(view: WebView?, url: String?) {
+                super.onPageFinished(view, url)
+                if (url?.startsWith(VirtualServer.BASE_URL) == true) {
+                    pageLoaded = true
+                    pendingNotifyEvent?.let { (evName, detail) ->
+                        pendingNotifyEvent = null
+                        emitToJs(evName, detail)
+                    }
+                }
+            }
+
+            override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
                 if (request?.isForMainFrame == true) {
                     log("LOAD_ERR", "MainFrame error: ${error?.description} (${request.url})")
                     showFallbackErrorHtml("Ошибка загрузки UI: ${error?.description}")
@@ -285,6 +339,33 @@ class MainActivity : Activity(), NativeBridge.UiActions {
                 return true
             }
         }
+    }
+
+    private fun captureNotificationIntent(intent: Intent) {
+        if (!intent.hasExtra(NotificationHelper.EXTRA_ID)) return
+        val id = intent.getIntExtra(NotificationHelper.EXTRA_ID, 0)
+        val actionId = intent.getStringExtra(NotificationHelper.EXTRA_ACTION_ID)
+        val rawPayload = intent.getStringExtra(NotificationHelper.EXTRA_PAYLOAD)
+        val detail = JSONObject().put("id", id)
+        if (rawPayload != null) {
+            try { detail.put("payload", JSONObject(rawPayload)) }
+            catch (_: Exception) { detail.put("payload", rawPayload) }
+        }
+        val evName = if (actionId != null) {
+            detail.put("actionId", actionId)
+            "notification:action"
+        } else {
+            "notification:clicked"
+        }
+        intent.removeExtra(NotificationHelper.EXTRA_ID)
+
+        if (pageLoaded) emitToJs(evName, detail)
+        else pendingNotifyEvent = evName to detail
+    }
+
+    private fun emitToJs(eventName: String, detail: JSONObject) {
+        val js = "window.__myEcoEmit && window.__myEcoEmit(${JSONObject.quote(eventName)}, $detail);"
+        webView.post { webView.evaluateJavascript(js, null) }
     }
 
     private fun setupBackNavigation() {
@@ -333,6 +414,7 @@ class MainActivity : Activity(), NativeBridge.UiActions {
             openConfigEditor(forceRequired = true)
             return
         }
+        pageLoaded = false
         val entry = cfg.entryFile.trimStart('/')
         val url = "${VirtualServer.BASE_URL}/ui/$entry"
         log("INFO", "Loading: $url")
@@ -345,7 +427,7 @@ class MainActivity : Activity(), NativeBridge.UiActions {
             <!doctype html>
             <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
             <style>
-              body{background:#111317;color:#e6edf3;font-family:sans-serif;padding:20px;line-height:1.5}
+              body{background:#0f1115;color:#e6edf3;font-family:sans-serif;padding:20px;line-height:1.5}
               code{background:#1e222a;padding:2px 6px;border-radius:4px;word-break:break-all}
               button{background:#2f81f7;color:#fff;border:0;padding:10px 16px;border-radius:6px;margin:6px 6px 0 0;font-size:14px}
             </style></head><body>
@@ -444,8 +526,11 @@ class MainActivity : Activity(), NativeBridge.UiActions {
     }
 
     override fun reloadApp() {
-        webView.clearCache(true)
-        loadApp()
+        scope.launch {
+            dbManager.rollbackAll()
+            webView.clearCache(true)
+            loadApp()
+        }
     }
 
     override fun showDebugConsole() {
