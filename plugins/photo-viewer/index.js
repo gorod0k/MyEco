@@ -1,16 +1,83 @@
-export const order = 10;
 import { TouchController } from './TouchController.js';
+
+export const order = 10;
 
 const SUPPORTED_EXTS = ['jpg', 'jpeg', 'png', 'webp', 'gif', 'svg', 'avif', 'bmp', 'heic', 'heif'];
 
 export async function init(api) {
-  if (!api.browser) return;
   let active = null;
+  let closeMetaModal = null;
+
+  async function showExifModal(file) {
+    closeMetaModal?.();
+    let info;
+    try {
+      info = await api.native.call('media.getExif', { path: file.path });
+    } catch (err) {
+      api.native.call('system.toast', { text: 'Ошибка EXIF: ' + err.message });
+      return;
+    }
+
+    const esc = (v) => String(v).replace(/[&<>"']/g, (c) => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+    }[c]));
+
+    const rows = [
+      ['Имя', file.name],
+      ['Путь', file.path],
+      ['Размер', `${api.format.formatSize(info.size)} (${info.size} Б)`],
+      ['Разрешение', info.width && info.height ? `${info.width} × ${info.height}` : '—'],
+      ['Изменен', api.format.formatDate(info.mtime)],
+      ['Дата съемки', info.dateTime || '—'],
+      ['Устройство', [info.make, info.model].filter(Boolean).join(' ') || '—'],
+      ['Параметры', [
+        info.fNumber ? `f/${info.fNumber}` : '',
+        info.exposureTime ? `${info.exposureTime}s` : '',
+        info.iso ? `ISO ${info.iso}` : '',
+        info.focalLength ? `${info.focalLength}mm` : ''
+      ].filter(Boolean).join(' · ') || '—']
+    ];
+
+    const backdrop = document.createElement('div');
+    backdrop.className = 'modal-backdrop';
+
+    const card = document.createElement('div');
+    card.className = 'modal-card';
+    card.innerHTML = `
+      <div class="modal-header">
+        <span>Информация о файле</span>
+        <button class="btn sm" id="meta-close">✕</button>
+      </div>
+      <div class="modal-body">
+        <table class="meta-table">
+          ${rows.map(([k, v]) => `<tr><td>${k}</td><td>${esc(v)}</td></tr>`).join('')}
+        </table>
+        <div class="controls-group" style="margin-top:6px">
+          <button class="btn sm" id="meta-share">Поделиться</button>
+          <button class="btn sm" id="meta-open">Открыть внешним...</button>
+        </div>
+      </div>
+    `;
+
+    backdrop.appendChild(card);
+    document.body.appendChild(backdrop);
+
+    const close = () => {
+      backdrop.remove();
+      closeMetaModal = null;
+    };
+    closeMetaModal = close;
+
+    card.querySelector('#meta-close').onclick = close;
+    backdrop.onclick = (e) => { if (e.target === backdrop) close(); };
+    card.querySelector('#meta-share').onclick = () => api.native.call('system.share', { paths: [file.path] });
+    card.querySelector('#meta-open').onclick = () => api.native.call('system.openExternal', { path: file.path });
+  }
 
   function openViewer(file, files) {
     closeViewer();
 
-    let list = files && files.length ? files : [file];
+    const list = files && files.length ? files : [file];
     let index = Math.max(0, list.findIndex((f) => f.path === file.path));
 
     const root = document.createElement('div');
@@ -33,12 +100,17 @@ export async function init(api) {
     const slotTop = document.createElement('div');
     slotTop.className = 'controls-group';
 
+    const infoBtn = document.createElement('button');
+    infoBtn.className = 'btn sm';
+    infoBtn.textContent = 'ⓘ';
+    infoBtn.onclick = () => showExifModal(list[index]);
+
     const closeBtn = document.createElement('button');
     closeBtn.className = 'btn sm';
     closeBtn.textContent = '✕';
     closeBtn.onclick = () => closeViewer();
 
-    topActions.append(slotTop, closeBtn);
+    topActions.append(slotTop, infoBtn, closeBtn);
     topBar.append(titleEl, topActions);
 
     const bottomBar = document.createElement('div');
@@ -137,6 +209,7 @@ export async function init(api) {
 
     active = {
       destroy: () => {
+        closeMetaModal?.();
         window.removeEventListener('resize', onResize);
         controller.destroy();
         root.remove();
@@ -153,11 +226,20 @@ export async function init(api) {
     api.events.emit('viewer:closed', {});
   }
 
-  api.browser.registerFileHandler(SUPPORTED_EXTS, (file, ctx) => {
-    openViewer(file, ctx.files);
-  });
+  api.viewer = { open: openViewer, close: closeViewer };
+
+  if (api.browser) {
+    api.browser.registerFileHandler(SUPPORTED_EXTS, (file, ctx) => {
+      openViewer(file, ctx.files);
+    });
+  }
 
   api.events.on('system:back', (ctx) => {
+    if (!ctx.handled && closeMetaModal) {
+      closeMetaModal();
+      ctx.handled = true;
+      return;
+    }
     if (!ctx.handled && active) {
       closeViewer();
       ctx.handled = true;
