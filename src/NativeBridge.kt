@@ -21,6 +21,7 @@ import java.util.Locale
 class NativeBridge(
     private val activity: Activity,
     private val webView: WebView,
+    private val tabKey: String,
     private val scope: CoroutineScope,
     private val configManager: ConfigManager,
     private val dbManager: DbManager,
@@ -31,8 +32,14 @@ class NativeBridge(
 ) {
     interface UiActions {
         fun openNativePanel(tab: String)
-        fun reloadApp()
-        fun setMenuActive(active: Boolean)
+        fun reloadTab(tabKey: String)
+        fun reloadAll()
+        fun openWebViewTab(id: String, url: String)
+        fun showWebViewTab(id: String)
+        fun closeWebViewTab(id: String)
+        fun listWebViewTabs(): JSONObject
+        fun setMenuItems(items: JSONArray, activeId: String)
+        fun setActiveMenuId(activeId: String)
         fun getLogsSnapshot(): List<String>
         fun clearLogs()
         fun log(level: String, message: String)
@@ -40,7 +47,7 @@ class NativeBridge(
 
     @JavascriptInterface
     fun logError(msg: String) {
-        uiActions.log("JS_ERR", msg)
+        uiActions.log("JS_ERR[$tabKey]", msg)
     }
 
     @JavascriptInterface
@@ -56,7 +63,7 @@ class NativeBridge(
                 val result: Any = dispatch(method, params)
                 sendResult(id, true, result)
             } catch (e: Throwable) {
-                uiActions.log("BRIDGE_ERR", "${e.javaClass.simpleName}: ${e.message}")
+                uiActions.log("BRIDGE_ERR[$tabKey]", "${e.javaClass.simpleName}: ${e.message}")
                 if (id.isNotEmpty()) {
                     sendResult(id, false, e.message ?: "Unknown error")
                 }
@@ -141,6 +148,19 @@ class NativeBridge(
                 "rows",
                 dbManager.query(params.getString("alias"), params.getString("sql"), params.optJSONArray("params"))
             )
+            "db.searchText" -> JSONObject().put(
+                "rows",
+                dbManager.searchText(
+                    alias = params.getString("alias"),
+                    sql = params.getString("sql"),
+                    params = params.optJSONArray("params"),
+                    column = params.getString("column"),
+                    query = params.getString("query"),
+                    limit = params.optInt("limit", 10).coerceIn(1, 200),
+                    offset = params.optInt("offset", 0).coerceAtLeast(0),
+                    stripHtml = params.optBoolean("stripHtml", false)
+                )
+            )
             "db.execute" -> dbManager.execute(
                 params.getString("alias"),
                 params.getString("sql"),
@@ -170,22 +190,55 @@ class NativeBridge(
             "intent.queryApps" -> intentHelper.queryApps(params)
             "intent.isInstalled" -> JSONObject().put("installed", intentHelper.isInstalled(params.getString("packageName")))
 
+            "webview.open" -> {
+                val targetId = params.getString("id")
+                val url = params.getString("url")
+                webView.post { uiActions.openWebViewTab(targetId, url) }
+                JSONObject().put("ok", true)
+            }
+            "webview.show" -> {
+                val targetId = params.getString("id")
+                webView.post { uiActions.showWebViewTab(targetId) }
+                JSONObject().put("ok", true)
+            }
+            "webview.close" -> {
+                val targetId = params.getString("id")
+                webView.post { uiActions.closeWebViewTab(targetId) }
+                JSONObject().put("ok", true)
+            }
+            "webview.reload" -> {
+                val targetId = params.optString("id", tabKey)
+                webView.post { uiActions.reloadTab(targetId) }
+                JSONObject().put("ok", true)
+            }
+            "webview.list" -> uiActions.listWebViewTabs()
+
+            "system.setMenuItems" -> {
+                val items = params.getJSONArray("items")
+                val activeId = params.optString("activeId", "")
+                webView.post { uiActions.setMenuItems(items, activeId) }
+                JSONObject().put("ok", true)
+            }
+            "system.setActiveMenuId" -> {
+                val activeId = params.optString("activeId", "")
+                webView.post { uiActions.setActiveMenuId(activeId) }
+                JSONObject().put("ok", true)
+            }
             "system.toast" -> {
                 val text = params.optString("text", "")
                 webView.post { Toast.makeText(activity, text, Toast.LENGTH_SHORT).show() }
                 JSONObject().put("ok", true)
             }
             "system.reload" -> {
-                webView.post { uiActions.reloadApp() }
+                webView.post { uiActions.reloadTab(tabKey) }
+                JSONObject().put("ok", true)
+            }
+            "system.reloadAll" -> {
+                webView.post { uiActions.reloadAll() }
                 JSONObject().put("ok", true)
             }
             "system.showDebug" -> {
                 webView.post { uiActions.openNativePanel("logs") }
-                JSONObject().put("ok", true)
-            }
-            "system.setMenuActive" -> {
-                val active = params.optBoolean("active", false)
-                webView.post { uiActions.setMenuActive(active) }
                 JSONObject().put("ok", true)
             }
             "system.getLogs" -> {

@@ -1,3 +1,4 @@
+export const order = 15;
 import { TagDb } from './TagDb.js';
 import { createTagInput } from './TagInput.js';
 
@@ -6,6 +7,7 @@ function TAG_SVG() {
 }
 
 export async function init(api) {
+  if (!api.browser) return;
   const defaultDb = api.config.extra?.databases?.main || '/sdcard/MyEco/data/main.db';
   let tagCfg = await api.settings.loadPluginConfig('tags', { dbPath: defaultDb });
 

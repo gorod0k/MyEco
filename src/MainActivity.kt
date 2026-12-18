@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -44,6 +45,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.text.SimpleDateFormat
@@ -51,6 +53,16 @@ import java.util.Date
 import java.util.Locale
 
 class MainActivity : Activity(), NativeBridge.UiActions {
+
+    data class MenuItemSpec(
+        val id: String,
+        val title: String,
+        val icon: String,
+        val kind: String,
+        val tabId: String = "",
+        val url: String = "",
+        val separatorBefore: Boolean = false
+    )
 
     private lateinit var configManager: ConfigManager
     private lateinit var fsHelper: FsHelper
@@ -60,7 +72,7 @@ class MainActivity : Activity(), NativeBridge.UiActions {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     private lateinit var rootLayout: FrameLayout
-    private lateinit var webView: WebView
+    private lateinit var webViewContainer: FrameLayout
     private lateinit var permissionBanner: LinearLayout
 
     // Нативная аварийная панель [ Логи | Настройки ]
@@ -77,18 +89,28 @@ class MainActivity : Activity(), NativeBridge.UiActions {
     private lateinit var entryInput: EditText
     private lateinit var extraInput: EditText
 
+    // Нативное выпадающее меню по кнопке ⚙
+    private lateinit var menuOverlay: FrameLayout
+    private lateinit var menuCard: LinearLayout
     private lateinit var fabButton: TextView
+
+    private val webViews = LinkedHashMap<String, WebView>()
+    private val webViewLoaded = HashMap<String, Boolean>()
+    private var activeTabKey = "core"
+    private var coreLoadFailed = false
+
+    private var menuItems: List<MenuItemSpec> = emptyList()
+    private var activeCoreMenuId = ""
 
     private lateinit var virtualServer: VirtualServer
     private val logLines = ArrayList<String>()
     private var backCallback: OnBackInvokedCallback? = null
-    private var pageLoaded = false
-    private var loadFailed = false
-    private var jsMenuActive = false
     private var startupHandled = false
     private var lastNativeBackMs = 0L
     private var pendingNotifyEvent: Pair<String, JSONObject>? = null
     private var initialized = false
+
+    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -157,7 +179,6 @@ class MainActivity : Activity(), NativeBridge.UiActions {
         setContentView(box)
     }
 
-    @SuppressLint("SetJavaScriptEnabled")
     private fun initNormal() {
         initialized = true
         WebView.setWebContentsDebuggingEnabled(true)
@@ -174,7 +195,7 @@ class MainActivity : Activity(), NativeBridge.UiActions {
         buildUi()
         setupInsets()
         rootLayout.post { setupSystemBars() }
-        setupWebView()
+        getOrCreateWebView("core")
         setupBackNavigation()
         captureNotificationIntent(intent)
     }
@@ -190,13 +211,13 @@ class MainActivity : Activity(), NativeBridge.UiActions {
 
         if (!hasStoragePermission()) {
             permissionBanner.visibility = View.VISIBLE
-            webView.visibility = View.GONE
+            webViewContainer.visibility = View.GONE
             fabButton.visibility = View.GONE
             return
         }
 
         permissionBanner.visibility = View.GONE
-        webView.visibility = View.VISIBLE
+        webViewContainer.visibility = View.VISIBLE
         fabButton.visibility = View.VISIBLE
 
         if (!startupHandled) {
@@ -210,10 +231,16 @@ class MainActivity : Activity(), NativeBridge.UiActions {
                 errors.forEach { log("CONFIG_ERR", it) }
                 openNativePanel("logs")
             } else {
-                loadApp()
+                loadCoreApp()
             }
-        } else if (pageLoaded && !loadFailed) {
-            emitToJs("app:resume", JSONObject().put("ts", System.currentTimeMillis()))
+        } else {
+            val ev = JSONObject().put("ts", System.currentTimeMillis())
+            if (webViewLoaded["core"] == true && !coreLoadFailed) {
+                emitToJs("core", "app:resume", ev)
+            }
+            if (activeTabKey != "core" && webViewLoaded[activeTabKey] == true) {
+                emitToJs(activeTabKey, "app:resume", ev)
+            }
         }
     }
 
@@ -224,7 +251,10 @@ class MainActivity : Activity(), NativeBridge.UiActions {
             }
             dbManager.closeAllSync()
             scope.cancel()
-            webView.destroy()
+            webViews.values.forEach {
+                try { it.destroy() } catch (_: Exception) {}
+            }
+            webViews.clear()
         }
         super.onDestroy()
     }
@@ -275,9 +305,9 @@ class MainActivity : Activity(), NativeBridge.UiActions {
             setBackgroundColor(Color.parseColor("#0f1115"))
         }
 
-        webView = WebView(this)
+        webViewContainer = FrameLayout(this)
         rootLayout.addView(
-            webView,
+            webViewContainer,
             FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         )
 
@@ -314,14 +344,44 @@ class MainActivity : Activity(), NativeBridge.UiActions {
             FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         )
 
+        // Нативное выпадающее меню поверх всех WebView
+        menuOverlay = FrameLayout(this).apply {
+            setBackgroundColor(Color.parseColor("#44000000"))
+            visibility = View.GONE
+            setOnClickListener { hideMenu() }
+        }
+        menuCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#171a21"))
+                setStroke(dp(1), Color.parseColor("#2a303d"))
+                cornerRadius = dp(12).toFloat()
+            }
+            isClickable = true
+        }
+        val cardLp = FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.TOP or Gravity.END
+        ).apply {
+            topMargin = dp(48)
+            rightMargin = dp(10)
+        }
+        menuOverlay.addView(menuCard, cardLp)
+        rootLayout.addView(
+            menuOverlay,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        )
+
         fabButton = TextView(this).apply {
             text = "⚙"
-            textSize = 15f
+            textSize = 16f
             setTextColor(Color.WHITE)
-            setBackgroundColor(Color.parseColor("#AA22262F"))
-            setPadding(18, 10, 18, 10)
+            setPadding(dp(12), dp(6), dp(12), dp(6))
             setOnClickListener { onFabClick() }
             setOnLongClickListener {
+                hideMenu()
                 if (nativePanel.visibility == View.VISIBLE) hideNativePanel()
                 else openNativePanel("logs")
                 true
@@ -332,10 +392,11 @@ class MainActivity : Activity(), NativeBridge.UiActions {
             ViewGroup.LayoutParams.WRAP_CONTENT,
             Gravity.TOP or Gravity.END
         ).apply {
-            topMargin = 10
-            rightMargin = 10
+            topMargin = dp(8)
+            rightMargin = dp(10)
         }
         rootLayout.addView(fabButton, fabParams)
+        updateFabVisual()
 
         setContentView(rootLayout)
     }
@@ -344,14 +405,13 @@ class MainActivity : Activity(), NativeBridge.UiActions {
         nativePanel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.parseColor("#0f1115"))
-            setPadding(14, 12, 14, 14)
+            setPadding(dp(10), dp(10), dp(10), dp(10))
             visibility = View.GONE
         }
 
-        // Верхняя панель переключателя [ Логи | Настройки ] (с запасом справа под ⚙)
         val tabBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(0, 0, 96, 12)
+            setPadding(0, 0, dp(52), dp(8))
         }
 
         tabLogsBtn = Button(this).apply {
@@ -366,26 +426,25 @@ class MainActivity : Activity(), NativeBridge.UiActions {
         }
 
         val tabLp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-            marginEnd = 8
+            marginEnd = dp(6)
         }
         tabBar.addView(tabLogsBtn, tabLp)
         tabBar.addView(tabSettingsBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         nativePanel.addView(tabBar)
 
-        // Контейнер 1: Логи
         nativeLogsContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
         }
         val logActions = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(0, 0, 0, 8)
+            setPadding(0, 0, 0, dp(6))
         }
         fun smallBtn(label: String, onClick: () -> Unit) = Button(this).apply {
             text = label
             textSize = 11f
             setOnClickListener { onClick() }
         }
-        logActions.addView(smallBtn("Обновить UI") { reloadApp() })
+        logActions.addView(smallBtn("Reload UI") { reloadAll() })
         logActions.addView(smallBtn("Копировать") {
             val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             cm.setPrimaryClip(ClipData.newPlainText("MyEco Logs", getLogsSnapshot().joinToString("\n")))
@@ -399,25 +458,20 @@ class MainActivity : Activity(), NativeBridge.UiActions {
             textSize = 11f
             typeface = Typeface.MONOSPACE
             setTextIsSelectable(true)
-            setPadding(8, 8, 8, 8)
+            setPadding(dp(4), dp(4), dp(4), dp(4))
         }
         debugScroll = ScrollView(this).apply { addView(debugLogView) }
         nativeLogsContainer.addView(debugScroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        nativePanel.addView(nativeLogsContainer, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
-        nativePanel.addView(
-            nativeLogsContainer,
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
-        )
-
-        // Контейнер 2: Настройки
         val settingsInner = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(4, 4, 4, 24)
+            setPadding(dp(4), dp(4), dp(4), dp(24))
         }
 
         nativeStatusView = TextView(this).apply {
             textSize = 12f
-            setPadding(12, 12, 12, 12)
+            setPadding(dp(10), dp(10), dp(10), dp(10))
             setBackgroundColor(Color.parseColor("#171a21"))
         }
         settingsInner.addView(nativeStatusView)
@@ -427,12 +481,12 @@ class MainActivity : Activity(), NativeBridge.UiActions {
                 text = label
                 textSize = 12f
                 setTextColor(Color.parseColor("#8b949e"))
-                setPadding(0, 16, 0, 4)
+                setPadding(0, dp(12), 0, dp(4))
             })
             return EditText(this).apply {
                 setTextColor(Color.WHITE)
                 setBackgroundColor(Color.parseColor("#171a21"))
-                setPadding(16, 14, 16, 14)
+                setPadding(dp(10), dp(10), dp(10), dp(10))
                 textSize = 13f
                 if (multiline) {
                     inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
@@ -450,7 +504,7 @@ class MainActivity : Activity(), NativeBridge.UiActions {
         uiInput = addField("Путь к папке UI")
         pluginsInput = addField("Путь к папке плагинов")
         entryInput = addField("Стартовый файл UI")
-        extraInput = addField("Доп. конфиг (roots, databases, plugins JSON)", multiline = true)
+        extraInput = addField("Доп. конфиг (databases, plugins JSON)", multiline = true)
 
         val saveBtn = Button(this).apply {
             text = "Проверить и сохранить"
@@ -459,7 +513,7 @@ class MainActivity : Activity(), NativeBridge.UiActions {
             setOnClickListener { saveNativeSettings() }
         }
         val saveLp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            topMargin = 24
+            topMargin = dp(16)
         }
         settingsInner.addView(saveBtn, saveLp)
 
@@ -467,10 +521,224 @@ class MainActivity : Activity(), NativeBridge.UiActions {
             addView(settingsInner)
             visibility = View.GONE
         }
-        nativePanel.addView(
-            nativeSettingsContainer,
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+        nativePanel.addView(nativeSettingsContainer, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun getOrCreateWebView(tabKey: String): WebView {
+        webViews[tabKey]?.let { return it }
+
+        val wv = WebView(this)
+        wv.setBackgroundColor(Color.parseColor("#0f1115"))
+        wv.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            databaseEnabled = true
+            allowFileAccess = false
+            setSupportZoom(false)
+            builtInZoomControls = false
+            displayZoomControls = false
+            cacheMode = WebSettings.LOAD_DEFAULT
+        }
+
+        val bridge = NativeBridge(
+            this, wv, tabKey, scope, configManager, dbManager, fsHelper, notifyHelper, intentHelper, this
         )
+        wv.addJavascriptInterface(bridge, "__MyEcoRaw")
+
+        wv.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest): WebResourceResponse? {
+                return virtualServer.handle(request)
+            }
+
+            override fun onPageFinished(view: WebView?, url: String?) {
+                super.onPageFinished(view, url)
+                if (url?.startsWith(VirtualServer.BASE_URL) == true) {
+                    webViewLoaded[tabKey] = true
+                    if (tabKey == "core" && !coreLoadFailed) {
+                        pendingNotifyEvent?.let { (evName, detail) ->
+                            pendingNotifyEvent = null
+                            emitToJs("core", evName, detail)
+                        }
+                    }
+                }
+            }
+
+            override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
+                if (request?.isForMainFrame == true) {
+                    log("LOAD_ERR[$tabKey]", "MainFrame error: ${error?.description} (${request.url})")
+                    if (tabKey == "core") {
+                        coreLoadFailed = true
+                        webViewLoaded["core"] = false
+                        openNativePanel("logs")
+                    }
+                }
+            }
+
+            override fun onReceivedHttpError(
+                view: WebView?,
+                request: WebResourceRequest?,
+                errorResponse: WebResourceResponse?
+            ) {
+                val code = errorResponse?.statusCode ?: 0
+                val url = request?.url?.toString().orEmpty()
+                log("HTTP_${code}[$tabKey]", url)
+                if (request?.isForMainFrame == true && code >= 400 && tabKey == "core") {
+                    coreLoadFailed = true
+                    webViewLoaded["core"] = false
+                    openNativePanel("logs")
+                }
+            }
+        }
+
+        wv.webChromeClient = object : WebChromeClient() {
+            override fun onConsoleMessage(cm: ConsoleMessage): Boolean {
+                val lvl = cm.messageLevel().name
+                log("CONSOLE_${lvl}[$tabKey]", "${cm.message()} (${cm.sourceId()}:${cm.lineNumber()})")
+                if (cm.messageLevel() == ConsoleMessage.MessageLevel.ERROR && tabKey == "core" && webViewLoaded["core"] != true) {
+                    coreLoadFailed = true
+                    openNativePanel("logs")
+                }
+                return true
+            }
+        }
+
+        wv.visibility = if (tabKey == activeTabKey) View.VISIBLE else View.GONE
+        webViews[tabKey] = wv
+        webViewContainer.addView(
+            wv,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        )
+        return wv
+    }
+
+    override fun openWebViewTab(id: String, url: String) {
+        val existed = webViews.containsKey(id)
+        val wv = getOrCreateWebView(id)
+        showWebViewTab(id)
+        if (!existed || wv.url == null) {
+            webViewLoaded[id] = false
+            log("INFO", "Opening tab [$id]: $url")
+            wv.loadUrl(url)
+        }
+    }
+
+    override fun showWebViewTab(id: String) {
+        if (!webViews.containsKey(id)) return
+        activeTabKey = id
+        webViews.forEach { (k, wv) ->
+            wv.visibility = if (k == id) View.VISIBLE else View.GONE
+        }
+        if (menuOverlay.visibility == View.VISIBLE) renderMenuItems()
+    }
+
+    override fun closeWebViewTab(id: String) {
+        if (id == "core") return
+        val wv = webViews.remove(id) ?: return
+        webViewLoaded.remove(id)
+        webViewContainer.removeView(wv)
+        try { wv.destroy() } catch (_: Exception) {}
+        if (activeTabKey == id) showWebViewTab("core")
+    }
+
+    override fun listWebViewTabs(): JSONObject {
+        val arr = JSONArray()
+        webViews.keys.forEach { arr.put(it) }
+        return JSONObject().put("active", activeTabKey).put("tabs", arr)
+    }
+
+    override fun setMenuItems(items: JSONArray, activeId: String) {
+        val list = ArrayList<MenuItemSpec>()
+        for (i in 0 until items.length()) {
+            val o = items.getJSONObject(i)
+            list.add(
+                MenuItemSpec(
+                    id = o.getString("id"),
+                    title = o.getString("title"),
+                    icon = o.optString("icon", ""),
+                    kind = o.optString("kind", "screen"),
+                    tabId = o.optString("tabId", o.getString("id")),
+                    url = o.optString("url", ""),
+                    separatorBefore = o.optBoolean("separatorBefore", false)
+                )
+            )
+        }
+        menuItems = list
+        if (activeId.isNotBlank()) activeCoreMenuId = activeId
+        if (menuOverlay.visibility == View.VISIBLE) renderMenuItems()
+    }
+
+    override fun setActiveMenuId(activeId: String) {
+        activeCoreMenuId = activeId
+        if (menuOverlay.visibility == View.VISIBLE) renderMenuItems()
+    }
+
+    private fun currentHighlightedMenuId(): String {
+        return if (activeTabKey == "core") activeCoreMenuId else activeTabKey
+    }
+
+    private fun renderMenuItems() {
+        menuCard.removeAllViews()
+        val activeId = currentHighlightedMenuId()
+
+        menuItems.forEach { item ->
+            if (item.separatorBefore) {
+                menuCard.addView(View(this).apply {
+                    setBackgroundColor(Color.parseColor("#2a303d"))
+                }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)).apply {
+                    topMargin = dp(4)
+                    bottomMargin = dp(4)
+                })
+            }
+
+            val isActive = item.id == activeId
+            val row = TextView(this).apply {
+                text = if (item.icon.isNotBlank()) "${item.icon}  ${item.title}" else item.title
+                textSize = 16f
+                setTextColor(Color.parseColor(if (isActive) "#93c5fd" else "#e6edf3"))
+                if (isActive) setTypeface(null, Typeface.BOLD)
+                setPadding(dp(14), dp(11), dp(16), dp(11))
+                minWidth = dp(215)
+                if (isActive) {
+                    background = GradientDrawable().apply {
+                        setColor(Color.parseColor("#2E3B82F6"))
+                        cornerRadius = dp(8).toFloat()
+                    }
+                }
+                setOnClickListener { onMenuItemSelected(item) }
+            }
+            menuCard.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(2)
+            })
+        }
+    }
+
+    private fun onMenuItemSelected(item: MenuItemSpec) {
+        hideMenu()
+        when (item.kind) {
+            "webview" -> openWebViewTab(item.tabId, item.url)
+            "reload" -> reloadTab(activeTabKey)
+            "action" -> {
+                showWebViewTab("core")
+                emitToJs("core", "system:menu-action", JSONObject().put("id", item.id))
+            }
+            else -> {
+                showWebViewTab("core")
+                activeCoreMenuId = item.id
+                emitToJs("core", "system:activate-screen", JSONObject().put("id", item.id))
+            }
+        }
+    }
+
+    private fun showMenu() {
+        renderMenuItems()
+        menuOverlay.visibility = View.VISIBLE
+        updateFabVisual()
+    }
+
+    private fun hideMenu() {
+        menuOverlay.visibility = View.GONE
+        updateFabVisual()
     }
 
     private fun populateNativeSettings() {
@@ -527,7 +795,7 @@ class MainActivity : Activity(), NativeBridge.UiActions {
             return
         }
         hideNativePanel()
-        reloadApp()
+        reloadAll()
     }
 
     private fun switchNativeTab(tab: String) {
@@ -545,6 +813,7 @@ class MainActivity : Activity(), NativeBridge.UiActions {
 
     override fun openNativePanel(tab: String) {
         runOnUiThread {
+            hideMenu()
             nativePanel.visibility = View.VISIBLE
             switchNativeTab(tab)
             updateFabVisual()
@@ -566,92 +835,22 @@ class MainActivity : Activity(), NativeBridge.UiActions {
             hideNativePanel()
             return
         }
-        if (pageLoaded && !loadFailed) {
-            emitToJs("system:menu-toggle", JSONObject())
+        if (menuOverlay.visibility == View.VISIBLE) {
+            hideMenu()
+            return
+        }
+        if (webViewLoaded["core"] == true && !coreLoadFailed && menuItems.isNotEmpty()) {
+            showMenu()
         } else {
             openNativePanel("logs")
         }
     }
 
-    override fun setMenuActive(active: Boolean) {
-        jsMenuActive = active
-        updateFabVisual()
-    }
-
     private fun updateFabVisual() {
-        val active = nativePanel.visibility == View.VISIBLE || jsMenuActive
-        fabButton.setBackgroundColor(Color.parseColor(if (active) "#3b82f6" else "#AA22262F"))
-    }
-
-    @SuppressLint("SetJavaScriptEnabled")
-    private fun setupWebView() {
-        webView.settings.apply {
-            javaScriptEnabled = true
-            domStorageEnabled = true
-            databaseEnabled = true
-            allowFileAccess = false
-            setSupportZoom(false)
-            builtInZoomControls = false
-            displayZoomControls = false
-            cacheMode = WebSettings.LOAD_DEFAULT
-        }
-
-        val bridge = NativeBridge(
-            this, webView, scope, configManager, dbManager, fsHelper, notifyHelper, intentHelper, this
-        )
-        webView.addJavascriptInterface(bridge, "__MyEcoRaw")
-
-        webView.webViewClient = object : WebViewClient() {
-            override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest): WebResourceResponse? {
-                return virtualServer.handle(request)
-            }
-
-            override fun onPageFinished(view: WebView?, url: String?) {
-                super.onPageFinished(view, url)
-                if (url?.startsWith(VirtualServer.BASE_URL) == true && !loadFailed) {
-                    pageLoaded = true
-                    pendingNotifyEvent?.let { (evName, detail) ->
-                        pendingNotifyEvent = null
-                        emitToJs(evName, detail)
-                    }
-                }
-            }
-
-            override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
-                if (request?.isForMainFrame == true) {
-                    loadFailed = true
-                    pageLoaded = false
-                    log("LOAD_ERR", "MainFrame error: ${error?.description} (${request.url})")
-                    openNativePanel("logs")
-                }
-            }
-
-            override fun onReceivedHttpError(
-                view: WebView?,
-                request: WebResourceRequest?,
-                errorResponse: WebResourceResponse?
-            ) {
-                val code = errorResponse?.statusCode ?: 0
-                val url = request?.url?.toString().orEmpty()
-                log("HTTP_$code", url)
-                if (request?.isForMainFrame == true && code >= 400) {
-                    loadFailed = true
-                    pageLoaded = false
-                    openNativePanel("logs")
-                }
-            }
-        }
-
-        webView.webChromeClient = object : WebChromeClient() {
-            override fun onConsoleMessage(cm: ConsoleMessage): Boolean {
-                val lvl = cm.messageLevel().name
-                log("CONSOLE_$lvl", "${cm.message()} (${cm.sourceId()}:${cm.lineNumber()})")
-                if (cm.messageLevel() == ConsoleMessage.MessageLevel.ERROR && !pageLoaded) {
-                    loadFailed = true
-                    openNativePanel("logs")
-                }
-                return true
-            }
+        val active = nativePanel.visibility == View.VISIBLE || menuOverlay.visibility == View.VISIBLE
+        fabButton.background = GradientDrawable().apply {
+            setColor(Color.parseColor(if (active) "#3b82f6" else "#CC22262F"))
+            cornerRadius = dp(8).toFloat()
         }
     }
 
@@ -673,13 +872,14 @@ class MainActivity : Activity(), NativeBridge.UiActions {
         }
         intent.removeExtra(NotificationHelper.EXTRA_ID)
 
-        if (pageLoaded) emitToJs(evName, detail)
+        if (webViewLoaded["core"] == true && !coreLoadFailed) emitToJs("core", evName, detail)
         else pendingNotifyEvent = evName to detail
     }
 
-    private fun emitToJs(eventName: String, detail: JSONObject) {
+    private fun emitToJs(tabKey: String, eventName: String, detail: JSONObject) {
+        val wv = webViews[tabKey] ?: return
         val js = "window.__myEcoEmit && window.__myEcoEmit(${JSONObject.quote(eventName)}, $detail);"
-        webView.post { webView.evaluateJavascript(js, null) }
+        wv.post { wv.evaluateJavascript(js, null) }
     }
 
     private fun setupBackNavigation() {
@@ -702,8 +902,12 @@ class MainActivity : Activity(), NativeBridge.UiActions {
     }
 
     private fun dispatchBackToJs() {
+        if (menuOverlay.visibility == View.VISIBLE) {
+            hideMenu()
+            return
+        }
         if (nativePanel.visibility == View.VISIBLE) {
-            if (pageLoaded && !loadFailed) {
+            if (webViewLoaded["core"] == true && !coreLoadFailed) {
                 hideNativePanel()
                 return
             }
@@ -711,12 +915,18 @@ class MainActivity : Activity(), NativeBridge.UiActions {
             return
         }
 
-        if (!pageLoaded || loadFailed) {
-            handleNativeDoubleBack()
+        val currentWv = webViews[activeTabKey]
+        val isLoaded = webViewLoaded[activeTabKey] == true
+        if (currentWv == null || !isLoaded || (activeTabKey == "core" && coreLoadFailed)) {
+            if (activeTabKey != "core") {
+                showWebViewTab("core")
+            } else {
+                handleNativeDoubleBack()
+            }
             return
         }
 
-        webView.evaluateJavascript(
+        currentWv.evaluateJavascript(
             """
             (function(){
               const ev = new CustomEvent('system:back', { cancelable: true });
@@ -726,7 +936,11 @@ class MainActivity : Activity(), NativeBridge.UiActions {
             """.trimIndent()
         ) { handled ->
             if (handled != "true") {
-                finish()
+                if (activeTabKey != "core") {
+                    showWebViewTab("core")
+                } else {
+                    finish()
+                }
             }
         }
     }
@@ -741,7 +955,7 @@ class MainActivity : Activity(), NativeBridge.UiActions {
         }
     }
 
-    private fun loadApp() {
+    private fun loadCoreApp() {
         val cfg = configManager.load()
         val errors = validateConfig(cfg)
         if (errors.isNotEmpty()) {
@@ -749,22 +963,34 @@ class MainActivity : Activity(), NativeBridge.UiActions {
             openNativePanel("logs")
             return
         }
-        loadFailed = false
-        pageLoaded = false
-        jsMenuActive = false
-        updateFabVisual()
+        coreLoadFailed = false
+        webViewLoaded["core"] = false
+        showWebViewTab("core")
         val entry = cfg.entryFile.trimStart('/')
         val url = "${VirtualServer.BASE_URL}/ui/$entry"
-        log("INFO", "Loading: $url")
-        webView.loadUrl(url)
+        log("INFO", "Loading core: $url")
+        getOrCreateWebView("core").loadUrl(url)
     }
 
-    override fun reloadApp() {
+    override fun reloadTab(tabKey: String) {
+        val wv = webViews[tabKey] ?: return
+        wv.clearCache(true)
+        if (tabKey == "core") {
+            hideNativePanel()
+            loadCoreApp()
+        } else {
+            webViewLoaded[tabKey] = false
+            wv.reload()
+        }
+    }
+
+    override fun reloadAll() {
         scope.launch {
             dbManager.rollbackAll()
-            webView.clearCache(true)
+            webViews.keys.filter { it != "core" }.toList().forEach { closeWebViewTab(it) }
+            webViews["core"]?.clearCache(true)
             hideNativePanel()
-            loadApp()
+            loadCoreApp()
         }
     }
 
@@ -785,8 +1011,8 @@ class MainActivity : Activity(), NativeBridge.UiActions {
         runOnUiThread {
             debugLogView.text = getLogsSnapshot().joinToString("\n")
         }
-        if (pageLoaded && !loadFailed) {
-            emitToJs("native:log", JSONObject().put("line", line).put("level", level))
+        if (webViewLoaded["core"] == true && !coreLoadFailed) {
+            emitToJs("core", "native:log", JSONObject().put("line", line).put("level", level))
         }
     }
 

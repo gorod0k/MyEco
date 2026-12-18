@@ -1,3 +1,4 @@
+export const order = 90;
 const DEFAULTS = {
   repo: '',
   branch: 'main',
@@ -207,7 +208,7 @@ export async function init(api) {
       await saveState({ commit: commitSha, files: nextFiles });
       statusEl.textContent = `Готово! Обновлено файлов: ${done} (${shortSha})`;
       actionsEl.style.display = 'flex';
-      card.querySelector('#ota-reload').onclick = () => api.native.call('system.reload');
+      card.querySelector('#ota-reload').onclick = () => api.native.call('system.reloadAll');
     } catch (err) {
       statusEl.textContent = 'Ошибка обновления';
       statusEl.style.color = '#ff7b72';

@@ -1,5 +1,3 @@
-import { formatSize, formatDate, naturalCompare, getExt } from './Formatters.js';
-
 const IMAGE_EXTS = new Set(['jpg', 'jpeg', 'png', 'webp', 'gif', 'svg', 'avif', 'bmp', 'heic', 'heif']);
 
 const VIEW_CYCLE = [
@@ -36,11 +34,12 @@ function infoSvg() {
 }
 
 export class BrowserView {
-  constructor({ rootEl, store, events, slots, getAllowedDirs }) {
+  constructor({ rootEl, store, events, slots, format, getAllowedDirs }) {
     this.rootEl = rootEl;
     this.store = store;
     this.events = events;
     this.slots = slots;
+    this.format = format;
     this.getAllowedDirs = getAllowedDirs;
 
     this.fileHandlers = new Map();
@@ -101,6 +100,7 @@ export class BrowserView {
 
   recompute() {
     const st = this.store.get();
+    const { naturalCompare, getExt } = this.format;
     let list = st.rawItems.filter((item) => this.filters.every((fn) => fn(item, st)));
 
     const dirSign = st.sortDir === 'asc' ? 1 : -1;
@@ -131,6 +131,7 @@ export class BrowserView {
   }
 
   getSortedOpenableFiles() {
+    const { getExt } = this.format;
     return this.store.get().visibleItems.filter((i) => !i.isDir && this.fileHandlers.has(getExt(i.name)));
   }
 
@@ -148,7 +149,7 @@ export class BrowserView {
       this.loadDir(item.path);
       return;
     }
-    const handler = this.fileHandlers.get(getExt(item.name));
+    const handler = this.fileHandlers.get(this.format.getExt(item.name));
     if (handler) {
       handler(item, {
         files: this.getSortedOpenableFiles(),
@@ -256,6 +257,7 @@ export class BrowserView {
 
   openFolderInfoModal() {
     this.closeInfoModal?.();
+    const { formatSize, getExt } = this.format;
     const st = this.store.get();
     const items = st.rawItems || [];
     const dirs = items.filter((i) => i.isDir);
@@ -337,6 +339,7 @@ export class BrowserView {
   }
 
   render() {
+    if (!this.rootEl) return;
     const st = this.store.get();
     const roots = this.getAllowedDirs();
 
@@ -345,7 +348,6 @@ export class BrowserView {
     const header = document.createElement('header');
     header.className = 'app-header';
 
-    // 1. Разрешенные корневые папки
     const rootsBar = document.createElement('div');
     rootsBar.className = 'roots-bar';
     roots.forEach((r) => {
@@ -357,7 +359,6 @@ export class BrowserView {
     });
     header.appendChild(rootsBar);
 
-    // 2. Хлебные крошки (с переносом строки) + иконка инфо сразу после последней крошки
     if (st.currentRoot) {
       const bc = document.createElement('div');
       bc.className = 'breadcrumbs';
@@ -396,7 +397,6 @@ export class BrowserView {
       header.appendChild(bc);
     }
 
-    // 3. Сортировка слева + (Теги и Переключатель вида) справа
     const ctrl = document.createElement('div');
     ctrl.className = 'controls-bar';
 
@@ -438,7 +438,6 @@ export class BrowserView {
     ctrl.append(sortGroup, rightControls);
     header.appendChild(ctrl);
 
-    // 4. Панель тегов
     const slotToolbar = document.createElement('div');
     slotToolbar.className = 'slot-toolbar';
     this.slots.renderInto('browser:toolbar', slotToolbar, { browser: this, state: st });
@@ -489,6 +488,7 @@ export class BrowserView {
   }
 
   renderTable(items, st) {
+    const { formatSize, formatDate, getExt } = this.format;
     const table = document.createElement('table');
     table.className = 'file-table';
     table.innerHTML = `
@@ -555,6 +555,7 @@ export class BrowserView {
   }
 
   renderGrid(items, st) {
+    const { formatSize, getExt } = this.format;
     const grid = document.createElement('div');
     grid.className = `file-grid cols-${st.gridCols}`;
 

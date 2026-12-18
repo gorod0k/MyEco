@@ -3,30 +3,75 @@ export class ScreenManager {
     this.hostEl = hostEl;
     this.native = native;
     this.screens = new Map();
+    this.actions = new Map();
     this.activeId = null;
     this.activeInstance = null;
     this.history = [];
 
-    this.menuBackdrop = null;
-    this.menuOpen = false;
-    this.extraActions = [];
+    window.addEventListener('system:activate-screen', (ev) => {
+      const id = ev.detail?.id;
+      if (id) this.activate(id, true);
+    });
+
+    window.addEventListener('system:menu-action', (ev) => {
+      const id = ev.detail?.id;
+      const act = this.actions.get(id);
+      if (act?.onClick) act.onClick();
+    });
   }
 
-  register({ id, title, icon, order = 50, mount, unmount }) {
-    this.screens.set(id, { id, title, icon, order, mount, unmount });
+  register({ id, title, icon, order = 50, kind = 'screen', url = '', mount, unmount }) {
+    this.screens.set(id, { id, title, icon, order, kind, url, mount, unmount });
   }
 
-  registerMenuAction({ title, icon, onClick }) {
-    this.extraActions.push({ title, icon, onClick });
+  registerMenuAction({ id, title, icon, order = 100, onClick }) {
+    const key = id || `act_${this.actions.size + 1}`;
+    this.actions.set(key, { id: key, title, icon, order, onClick });
+  }
+
+  syncMenu() {
+    const screenList = Array.from(this.screens.values())
+      .sort((a, b) => a.order - b.order)
+      .map((s) => ({
+        id: s.id,
+        title: s.title,
+        icon: s.icon || '',
+        kind: s.kind, // 'screen' | 'webview'
+        tabId: s.id,
+        url: s.url || ''
+      }));
+
+    const actionList = Array.from(this.actions.values())
+      .sort((a, b) => a.order - b.order)
+      .map((a, idx) => ({
+        id: a.id,
+        title: a.title,
+        icon: a.icon || '',
+        kind: a.id === 'reload_ui' ? 'reload' : 'action',
+        separatorBefore: idx === 0 && screenList.length > 0
+      }));
+
+    this.native.call('system.setMenuItems', {
+      items: [...screenList, ...actionList],
+      activeId: this.activeId || ''
+    });
   }
 
   activate(id, pushHistory = true) {
     const next = this.screens.get(id);
     if (!next) return;
 
-    this.closeMenu();
+    if (next.kind === 'webview') {
+      this.native.call('webview.open', { id: next.id, url: next.url });
+      return;
+    }
 
-    if (this.activeId === id) return;
+    this.native.call('webview.show', { id: 'core' });
+
+    if (this.activeId === id) {
+      this.native.call('system.setActiveMenuId', { activeId: id });
+      return;
+    }
 
     if (pushHistory && this.activeId) {
       if (this.history[this.history.length - 1] !== this.activeId) {
@@ -41,77 +86,16 @@ export class ScreenManager {
     this.activeId = id;
     this.activeInstance = next;
     this.hostEl.innerHTML = '';
-    next.mount(this.hostEl);
+    next.mount?.(this.hostEl);
+    this.native.call('system.setActiveMenuId', { activeId: id });
   }
 
   goBack() {
-    if (this.menuOpen) {
-      this.closeMenu();
-      return true;
-    }
     if (this.history.length > 0) {
       const prev = this.history.pop();
       this.activate(prev, false);
       return true;
     }
     return false;
-  }
-
-  toggleMenu() {
-    if (this.menuOpen) this.closeMenu();
-    else this.openMenu();
-  }
-
-  openMenu() {
-    if (this.menuOpen) return;
-    this.menuOpen = true;
-    this.native.call('system.setMenuActive', { active: true });
-
-    const backdrop = document.createElement('div');
-    backdrop.className = 'menu-backdrop';
-    backdrop.onclick = (e) => {
-      if (e.target === backdrop) this.closeMenu();
-    };
-
-    const panel = document.createElement('div');
-    panel.className = 'dropdown-menu';
-
-    const list = Array.from(this.screens.values()).sort((a, b) => a.order - b.order);
-    list.forEach((scr) => {
-      const btn = document.createElement('button');
-      btn.className = 'dropdown-item' + (scr.id === this.activeId ? ' active' : '');
-      btn.innerHTML = `<span>${scr.icon}</span><span>${scr.title}</span>`;
-      btn.onclick = () => this.activate(scr.id, true);
-      panel.appendChild(btn);
-    });
-
-    if (this.extraActions.length > 0) {
-      const sep = document.createElement('div');
-      sep.className = 'dropdown-sep';
-      panel.appendChild(sep);
-
-      this.extraActions.forEach((act) => {
-        const btn = document.createElement('button');
-        btn.className = 'dropdown-item';
-        btn.innerHTML = `<span>${act.icon}</span><span>${act.title}</span>`;
-        btn.onclick = () => {
-          this.closeMenu();
-          act.onClick();
-        };
-        panel.appendChild(btn);
-      });
-    }
-
-    backdrop.appendChild(panel);
-    document.body.appendChild(backdrop);
-    this.menuBackdrop = backdrop;
-  }
-
-  closeMenu() {
-    if (!this.menuOpen) return;
-    this.menuOpen = false;
-    this.menuBackdrop?.remove();
-    this.menuBackdrop = null;
-    this.native.call('system.setMenuActive', { active: false });
   }
 }

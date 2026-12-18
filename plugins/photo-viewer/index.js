@@ -1,8 +1,10 @@
+export const order = 10;
 import { TouchController } from './TouchController.js';
 
 const SUPPORTED_EXTS = ['jpg', 'jpeg', 'png', 'webp', 'gif', 'svg', 'avif', 'bmp', 'heic', 'heif'];
 
 export async function init(api) {
+  if (!api.browser) return;
   let active = null;
 
   function openViewer(file, files) {

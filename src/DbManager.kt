@@ -10,6 +10,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 
@@ -103,9 +104,7 @@ class DbManager {
 
     suspend fun rollback(alias: String): JSONObject = withContext(dispatcherFor(alias)) {
         val db = getEntry(alias).db
-        if (db.inTransaction()) {
-            db.endTransaction()
-        }
+        if (db.inTransaction()) db.endTransaction()
         JSONObject().put("inTransaction", db.inTransaction())
     }
 
@@ -119,6 +118,43 @@ class DbManager {
             val db = getEntry(alias).db
             queryInternal(db, sql, params)
         }
+
+    suspend fun searchText(
+        alias: String,
+        sql: String,
+        params: JSONArray?,
+        column: String,
+        query: String,
+        limit: Int,
+        offset: Int,
+        stripHtml: Boolean
+    ): JSONArray = withContext(dispatcherFor(alias)) {
+        val db = getEntry(alias).db
+        val args = Array(params?.length() ?: 0) { i ->
+            if (params!!.isNull(i)) "" else params.get(i).toString()
+        }
+        val needle = query.lowercase(Locale.ROOT)
+        val htmlRegex = if (stripHtml) Regex("<[^>]+>") else null
+        val rows = JSONArray()
+        var matched = 0
+
+        db.rawQuery(sql, args).use { cursor ->
+            val colIdx = cursor.getColumnIndex(column)
+            require(colIdx >= 0) { "Column '$column' not found in query result" }
+            while (cursor.moveToNext()) {
+                val rawText = cursor.getString(colIdx) ?: ""
+                val text = if (htmlRegex != null) htmlRegex.replace(rawText, " ") else rawText
+                if (text.lowercase(Locale.ROOT).contains(needle)) {
+                    if (matched >= offset) {
+                        rows.put(cursorRowToJson(cursor))
+                        if (rows.length() >= limit) break
+                    }
+                    matched++
+                }
+            }
+        }
+        rows
+    }
 
     suspend fun execute(alias: String, sql: String, params: JSONArray?): JSONObject =
         withContext(dispatcherFor(alias)) {
@@ -192,29 +228,33 @@ class DbManager {
         return arr
     }
 
+    private fun cursorRowToJson(cursor: Cursor): JSONObject {
+        val obj = JSONObject()
+        val colCount = cursor.columnCount
+        for (i in 0 until colCount) {
+            val name = cursor.getColumnName(i)
+            when (cursor.getType(i)) {
+                Cursor.FIELD_TYPE_NULL -> obj.put(name, JSONObject.NULL)
+                Cursor.FIELD_TYPE_INTEGER -> obj.put(name, cursor.getLong(i))
+                Cursor.FIELD_TYPE_FLOAT -> obj.put(name, cursor.getDouble(i))
+                Cursor.FIELD_TYPE_STRING -> obj.put(name, cursor.getString(i))
+                Cursor.FIELD_TYPE_BLOB -> obj.put(
+                    name,
+                    Base64.encodeToString(cursor.getBlob(i), Base64.NO_WRAP)
+                )
+            }
+        }
+        return obj
+    }
+
     private fun queryInternal(db: SQLiteDatabase, sql: String, params: JSONArray?): JSONArray {
         val args = Array(params?.length() ?: 0) { i ->
             if (params!!.isNull(i)) "" else params.get(i).toString()
         }
         val rows = JSONArray()
         db.rawQuery(sql, args).use { cursor ->
-            val colCount = cursor.columnCount
             while (cursor.moveToNext()) {
-                val obj = JSONObject()
-                for (i in 0 until colCount) {
-                    val name = cursor.getColumnName(i)
-                    when (cursor.getType(i)) {
-                        Cursor.FIELD_TYPE_NULL -> obj.put(name, JSONObject.NULL)
-                        Cursor.FIELD_TYPE_INTEGER -> obj.put(name, cursor.getLong(i))
-                        Cursor.FIELD_TYPE_FLOAT -> obj.put(name, cursor.getDouble(i))
-                        Cursor.FIELD_TYPE_STRING -> obj.put(name, cursor.getString(i))
-                        Cursor.FIELD_TYPE_BLOB -> obj.put(
-                            name,
-                            Base64.encodeToString(cursor.getBlob(i), Base64.NO_WRAP)
-                        )
-                    }
-                }
-                rows.put(obj)
+                rows.put(cursorRowToJson(cursor))
             }
         }
         return rows
