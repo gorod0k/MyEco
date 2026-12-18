@@ -1,9 +1,15 @@
 import { TagDb } from './TagDb.js';
 import { createTagInput } from './TagInput.js';
 
+function TAG_SVG() {
+  return `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="display:block"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/></svg>`;
+}
+
 export async function init(api) {
-  const dbPath = api.config.extra?.databases?.main || '/sdcard/MyEco/data/main.db';
-  const db = new TagDb(api.native, dbPath);
+  const defaultDb = api.config.extra?.databases?.main || '/sdcard/MyEco/data/main.db';
+  let tagCfg = await api.settings.loadPluginConfig('tags', { dbPath: defaultDb });
+
+  const db = new TagDb(api.native, tagCfg.dbPath || defaultDb);
   await db.init();
 
   let allTagsCache = await db.getAllTags();
@@ -12,11 +18,30 @@ export async function init(api) {
     return allTagsCache;
   };
 
+  let tagPanelOpen = false;
   let searchQuery = '';
   const selectedFilterIds = new Set();
   let modalCloseFn = null;
 
-  // Подгружаем теги для файлов текущей папки
+  api.settings.registerSection({
+    id: 'tags',
+    title: 'Плагин Теги',
+    order: 15,
+    render: (el) => {
+      el.innerHTML = `
+        <div class="field-label">Путь к базе тегов (SQLite)</div>
+        <input class="input" id="tags-db-path" value="${String(tagCfg.dbPath || defaultDb).replace(/"/g, '&quot;')}">
+        <button class="btn primary btn-save-center" id="tags-save">Сохранить настройки Тегов</button>
+      `;
+      el.querySelector('#tags-save').onclick = async () => {
+        const next = { dbPath: el.querySelector('#tags-db-path').value.trim() || defaultDb };
+        await api.settings.savePluginConfig('tags', next);
+        tagCfg = next;
+        await api.native.call('system.toast', { text: 'Сохранено. Перезагрузите UI для смены БД.' });
+      };
+    }
+  });
+
   api.browser.registerEnricher(async (items) => {
     const files = items.filter((i) => !i.isDir);
     const map = await db.getTagsForFiles(files.map((f) => f.path));
@@ -25,7 +50,6 @@ export async function init(api) {
     });
   });
 
-  // Живой фильтр в списке
   api.browser.registerFilter((item) => {
     const hasFilter = searchQuery.trim().length > 0 || selectedFilterIds.size > 0;
     if (!hasFilter) return true;
@@ -42,8 +66,24 @@ export async function init(api) {
     return true;
   });
 
-  // Слот: тулбар фильтрации по тегам
+  // Кнопка тегов справа в ряду сортировки (слева от кнопки вида)
+  api.slots.register('browser:right-controls', () => {
+    const hasFilter = searchQuery.trim().length > 0 || selectedFilterIds.size > 0;
+    const btn = document.createElement('button');
+    btn.className = 'btn sm icon-btn' + (tagPanelOpen || hasFilter ? ' active' : '');
+    btn.title = 'Фильтр по тегам';
+    btn.innerHTML = TAG_SVG();
+    btn.onclick = () => {
+      tagPanelOpen = !tagPanelOpen;
+      api.browser.render();
+    };
+    return btn;
+  }, 10);
+
+  // Панель тегов (показывается между кнопками и списком/плитками только при нажатой кнопке тегов)
   api.slots.register('browser:toolbar', () => {
+    if (!tagPanelOpen) return null;
+
     const wrap = document.createElement('div');
     wrap.className = 'tag-filter-bar';
 
@@ -96,7 +136,6 @@ export async function init(api) {
     return wrap;
   }, 20);
 
-  // Слот: бейджи тегов на элементах таблицы и плитки
   api.slots.register('browser:item-badges', ({ item, mode, cols }) => {
     const tags = item.tags || [];
     if (!tags.length) return null;
@@ -117,7 +156,6 @@ export async function init(api) {
     return frag;
   });
 
-  // Слот: панель тегов в оверлее просмотрщика
   api.slots.register('viewer:overlay-bottom', ({ file }) => {
     const container = document.createElement('div');
     container.style.display = 'flex';
@@ -169,7 +207,6 @@ export async function init(api) {
     return container;
   });
 
-  // Слот: массовое тегирование выделенных файлов
   api.slots.register('browser:bulk-actions', ({ paths }) => {
     const btn = document.createElement('button');
     btn.className = 'btn sm primary';

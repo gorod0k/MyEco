@@ -15,7 +15,7 @@ export function createSettingsScreen(api) {
     header.textContent = 'Настройки';
     page.appendChild(header);
 
-    // Параграф ядра MyEco
+    // Параграф: Ядро MyEco (только label + строка text edit, без Доп. конфиг)
     const coreSec = document.createElement('section');
     coreSec.className = 'settings-section';
     const cfg = await api.native.call('config.get');
@@ -27,24 +27,18 @@ export function createSettingsScreen(api) {
       <input class="input" id="cfg-plugins" value="${escAttr(cfg.pluginsPath)}">
       <div class="field-label">Стартовый файл UI</div>
       <input class="input" id="cfg-entry" value="${escAttr(cfg.entryFile || 'index.html')}">
-      <div class="field-label">Доп. конфиг (roots, databases, plugins JSON)</div>
-      <textarea class="input" id="cfg-extra" rows="7" style="font-family:monospace;font-size:12px"></textarea>
-      <div class="controls-group" style="margin-top:4px">
-        <button class="btn primary" id="cfg-save">Сохранить и перезагрузить</button>
-      </div>
+      <button class="btn primary btn-save-center" id="cfg-save">Сохранить и перезагрузить</button>
     `;
-    coreSec.querySelector('#cfg-extra').value = JSON.stringify(cfg.extra || {}, null, 2);
 
     coreSec.querySelector('#cfg-save').onclick = async () => {
       try {
-        const extraObj = JSON.parse(coreSec.querySelector('#cfg-extra').value || '{}');
         await api.native.call('config.save', {
           uiPath: coreSec.querySelector('#cfg-ui').value.trim(),
           pluginsPath: coreSec.querySelector('#cfg-plugins').value.trim(),
           entryFile: coreSec.querySelector('#cfg-entry').value.trim() || 'index.html',
-          extra: extraObj
+          extra: cfg.extra || {}
         });
-        await api.native.call('system.toast', { text: 'Конфиг сохранен' });
+        await api.native.call('system.toast', { text: 'Конфиг ядра сохранен' });
         await api.native.call('system.reload');
       } catch (err) {
         api.native.call('system.toast', { text: 'Ошибка: ' + err.message });

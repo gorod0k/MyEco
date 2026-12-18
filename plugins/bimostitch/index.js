@@ -79,7 +79,7 @@ export async function init(api) {
 
   async function launchPanorama(paths) {
     if (!pluginCfg.panoDir || !pluginCfg.trashDir) {
-      api.native.call('system.toast', { text: 'Укажите папки в Настройках → Bimostitch' });
+      api.native.call('system.toast', { text: 'Укажите папки в Настройках → Плагин Bimostitch' });
       api.screens.activate('settings', true);
       return;
     }
@@ -286,10 +286,9 @@ export async function init(api) {
     };
   }
 
-  // Регистрация параграфа настроек плагина на общем экране Настроек
   api.settings.registerSection({
     id: 'bimostitch',
-    title: 'Bimostitch (Панорамы)',
+    title: 'Плагин Bimostitch',
     order: 20,
     render: async (el) => {
       const panoSt = await api.native.call('fs.stat', { path: pluginCfg.panoDir });
@@ -304,9 +303,7 @@ export async function init(api) {
           <input type="checkbox" id="bms-auto" ${pluginCfg.autoProcess ? 'checked' : ''}>
           Переименовывать и переносить автоматически при возврате
         </label>
-        <div class="controls-group" style="margin-top:4px">
-          <button class="btn primary" id="bms-save">Сохранить настройки Bimostitch</button>
-        </div>
+        <button class="btn primary btn-save-center" id="bms-save">Сохранить настройки Bimostitch</button>
       `;
 
       el.querySelector('#bms-save').onclick = async () => {
@@ -318,12 +315,11 @@ export async function init(api) {
         };
         await api.settings.savePluginConfig('bimostitch', next);
         pluginCfg = next;
-        api.native.call('system.toast', { text: 'Настройки Bimostitch сохранены в settings.json' });
+        api.native.call('system.toast', { text: 'Настройки Bimostitch сохранены' });
       };
     }
   });
 
-  // Только кнопка панорамы (без кнопки ⚙)
   api.slots.register('browser:bulk-actions', ({ paths }) => {
     const imgs = paths.filter((p) => IMAGE_EXTS.has(getExt(p)));
     if (imgs.length < 2) return null;

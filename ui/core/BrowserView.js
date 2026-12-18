@@ -2,22 +2,58 @@ import { formatSize, formatDate, naturalCompare, getExt } from './Formatters.js'
 
 const IMAGE_EXTS = new Set(['jpg', 'jpeg', 'png', 'webp', 'gif', 'svg', 'avif', 'bmp', 'heic', 'heif']);
 
+const VIEW_CYCLE = [
+  { mode: 'table', cols: 3 },
+  { mode: 'grid', cols: 1 },
+  { mode: 'grid', cols: 2 },
+  { mode: 'grid', cols: 3 },
+  { mode: 'grid', cols: 4 }
+];
+
 function folderSvg(isHidden, size = 20) {
   const color = isHidden ? '#6e7681' : '#eab308';
   return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="${color}" style="display:block;flex-shrink:0"><path d="M10 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z"/></svg>`;
 }
 
+function viewModeSvg(mode, cols) {
+  if (mode === 'table') {
+    return `<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="display:block"><path d="M3 5h18v3H3V5zm0 5.5h18v3H3v-3zM3 16h18v3H3v-3z"/></svg>`;
+  }
+  if (cols === 1) {
+    return `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="display:block"><rect x="4" y="4" width="16" height="16" rx="2"/></svg>`;
+  }
+  if (cols === 2) {
+    return `<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="display:block"><rect x="3" y="4" width="8" height="16" rx="1.5"/><rect x="13" y="4" width="8" height="16" rx="1.5"/></svg>`;
+  }
+  if (cols === 3) {
+    return `<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="display:block"><rect x="2" y="4" width="5.5" height="7" rx="1"/><rect x="9.25" y="4" width="5.5" height="7" rx="1"/><rect x="16.5" y="4" width="5.5" height="7" rx="1"/><rect x="2" y="13" width="5.5" height="7" rx="1"/><rect x="9.25" y="13" width="5.5" height="7" rx="1"/><rect x="16.5" y="13" width="5.5" height="7" rx="1"/></svg>`;
+  }
+  return `<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="display:block"><rect x="2" y="5" width="4" height="6" rx="0.8"/><rect x="7.3" y="5" width="4" height="6" rx="0.8"/><rect x="12.6" y="5" width="4" height="6" rx="0.8"/><rect x="18" y="5" width="4" height="6" rx="0.8"/><rect x="2" y="13" width="4" height="6" rx="0.8"/><rect x="7.3" y="13" width="4" height="6" rx="0.8"/><rect x="12.6" y="13" width="4" height="6" rx="0.8"/><rect x="18" y="13" width="4" height="6" rx="0.8"/></svg>`;
+}
+
+function infoSvg() {
+  return `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="display:block"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>`;
+}
+
 export class BrowserView {
-  constructor({ rootEl, config, store, events, slots }) {
+  constructor({ rootEl, store, events, slots, getAllowedDirs }) {
     this.rootEl = rootEl;
-    this.config = config;
     this.store = store;
     this.events = events;
     this.slots = slots;
+    this.getAllowedDirs = getAllowedDirs;
 
     this.fileHandlers = new Map();
     this.filters = [];
     this.enrichers = [];
+    this.closeInfoModal = null;
+
+    this.events.on('system:back', (ctx) => {
+      if (!ctx.handled && this.closeInfoModal) {
+        this.closeInfoModal();
+        ctx.handled = true;
+      }
+    });
   }
 
   registerFileHandler(extensions, handler) {
@@ -74,12 +110,23 @@ export class BrowserView {
       if (st.sortBy === 'name') cmp = naturalCompare(a.name, b.name);
       else if (st.sortBy === 'size') cmp = (a.size - b.size) || naturalCompare(a.name, b.name);
       else if (st.sortBy === 'mtime') cmp = (a.mtime - b.mtime) || naturalCompare(a.name, b.name);
+      else if (st.sortBy === 'ext') cmp = naturalCompare(getExt(a.name), getExt(b.name)) || naturalCompare(a.name, b.name);
       return cmp * dirSign;
     });
 
     const totalPages = Math.max(1, Math.ceil(list.length / st.pageSize));
     const page = Math.min(Math.max(1, st.page), totalPages);
     this.store.set({ visibleItems: list, page });
+    this.render();
+  }
+
+  cycleViewMode() {
+    const st = this.store.get();
+    let idx = VIEW_CYCLE.findIndex((v) =>
+      v.mode === 'table' ? st.viewMode === 'table' : (st.viewMode === 'grid' && v.cols === st.gridCols)
+    );
+    const next = VIEW_CYCLE[(idx + 1) % VIEW_CYCLE.length];
+    this.store.set({ viewMode: next.mode, gridCols: next.cols });
     this.render();
   }
 
@@ -207,92 +254,162 @@ export class BrowserView {
     });
   }
 
+  openFolderInfoModal() {
+    this.closeInfoModal?.();
+    const st = this.store.get();
+    const items = st.rawItems || [];
+    const dirs = items.filter((i) => i.isDir);
+    const hiddenDirs = dirs.filter((i) => i.name.startsWith('.'));
+    const files = items.filter((i) => !i.isDir);
+    const totalBytes = files.reduce((s, f) => s + (f.size || 0), 0);
+
+    const extMap = new Map();
+    files.forEach((f) => {
+      const e = getExt(f.name) || 'без расш.';
+      extMap.set(e, (extMap.get(e) || 0) + 1);
+    });
+    const topExts = Array.from(extMap.entries())
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 6)
+      .map(([ext, cnt]) => `${ext}: ${cnt}`)
+      .join(', ') || '—';
+
+    const backdrop = document.createElement('div');
+    backdrop.className = 'modal-backdrop';
+    const card = document.createElement('div');
+    card.className = 'modal-card';
+    card.innerHTML = `
+      <div class="modal-header">
+        <span>Информация о папке</span>
+        <button class="btn sm" id="fi-close">✕</button>
+      </div>
+      <div class="modal-body">
+        <table class="meta-table">
+          <tr><td>Путь</td><td>${this.esc(st.currentPath)}</td></tr>
+          <tr><td>Папок</td><td>${dirs.length} (скрытых: ${hiddenDirs.length})</td></tr>
+          <tr><td>Файлов</td><td>${files.length}</td></tr>
+          <tr><td>Размер файлов</td><td>${formatSize(totalBytes)} (${totalBytes} Б)</td></tr>
+          <tr><td>Типы файлов</td><td>${this.esc(topExts)}</td></tr>
+          <tr id="fi-rec-row" style="display:none"><td>С подпапками</td><td id="fi-rec-val">...</td></tr>
+        </table>
+        <div class="controls-group" style="margin-top:4px">
+          <button class="btn sm" id="fi-walk">Посчитать с подпапками</button>
+        </div>
+      </div>
+    `;
+    backdrop.appendChild(card);
+    document.body.appendChild(backdrop);
+
+    const close = () => {
+      backdrop.remove();
+      this.closeInfoModal = null;
+    };
+    this.closeInfoModal = close;
+
+    card.querySelector('#fi-close').onclick = close;
+    backdrop.onclick = (e) => { if (e.target === backdrop) close(); };
+
+    card.querySelector('#fi-walk').onclick = async () => {
+      const btn = card.querySelector('#fi-walk');
+      const row = card.querySelector('#fi-rec-row');
+      const val = card.querySelector('#fi-rec-val');
+      btn.disabled = true;
+      btn.textContent = 'Подсчёт...';
+      row.style.display = '';
+      try {
+        const res = await window.Native.call('fs.walk', {
+          path: st.currentPath,
+          includeHidden: true,
+          includeDirs: true,
+          maxItems: 50000
+        });
+        const all = res.items || [];
+        const rDirs = all.filter((i) => i.isDir).length;
+        const rFiles = all.filter((i) => !i.isDir);
+        const rSize = rFiles.reduce((s, f) => s + (f.size || 0), 0);
+        val.textContent = `${rFiles.length} файлов, ${rDirs} папок, ${formatSize(rSize)}${res.truncated ? ' (лимит)' : ''}`;
+      } catch (err) {
+        val.textContent = 'Ошибка: ' + err.message;
+      } finally {
+        btn.style.display = 'none';
+      }
+    };
+  }
+
   render() {
     const st = this.store.get();
-    const roots = this.config.extra?.roots || [];
+    const roots = this.getAllowedDirs();
 
     this.rootEl.innerHTML = '';
 
     const header = document.createElement('header');
     header.className = 'app-header';
 
+    // 1. Разрешенные корневые папки (без кнопки Папки/Конфиг)
     const rootsBar = document.createElement('div');
     rootsBar.className = 'roots-bar';
     roots.forEach((r) => {
       const b = document.createElement('button');
-      b.className = 'btn sm' + (st.currentRoot?.id === r.id ? ' active' : '');
+      b.className = 'btn sm' + (st.currentRoot?.path === r.path ? ' active' : '');
       b.textContent = r.title || r.path;
       b.onclick = () => this.openRoot(r);
       rootsBar.appendChild(b);
     });
-    const cfgBtn = document.createElement('button');
-    cfgBtn.className = 'btn sm';
-    cfgBtn.textContent = 'Папки/Конфиг';
-    cfgBtn.onclick = () => window.Native.call('config.openEditor');
-    rootsBar.appendChild(cfgBtn);
     header.appendChild(rootsBar);
 
+    // 2. Хлебные крошки (с переносом строки) + справа иконка инфо о папке
     if (st.currentRoot) {
+      const bcRow = document.createElement('div');
+      bcRow.className = 'breadcrumbs-row';
+
       const bc = document.createElement('div');
       bc.className = 'breadcrumbs';
       const rel = st.currentPath.slice(st.currentRoot.path.length).replace(/^\/+/, '');
       const parts = rel ? rel.split('/') : [];
 
       const rootCrumb = document.createElement('span');
-      rootCrumb.className = 'crumb';
-      rootCrumb.textContent = st.currentRoot.title || st.currentRoot.path;
+      rootCrumb.className = 'crumb' + (parts.length === 0 ? ' current' : '');
+      rootCrumb.innerHTML = `${folderSvg(false, 13)}<span>${this.esc(st.currentRoot.title || st.currentRoot.path)}</span>`;
       rootCrumb.onclick = () => this.loadDir(st.currentRoot.path);
       bc.appendChild(rootCrumb);
 
       let acc = st.currentRoot.path;
-      parts.forEach((part) => {
+      parts.forEach((part, idx) => {
         const sep = document.createElement('span');
-        sep.textContent = '/';
+        sep.className = 'crumb-sep';
+        sep.textContent = '›';
         bc.appendChild(sep);
 
         acc += '/' + part;
         const targetPath = acc;
         const c = document.createElement('span');
-        c.className = 'crumb';
+        c.className = 'crumb' + (idx === parts.length - 1 ? ' current' : '');
         c.textContent = part;
         c.onclick = () => this.loadDir(targetPath);
         bc.appendChild(c);
       });
-      header.appendChild(bc);
+
+      const infoBtn = document.createElement('button');
+      infoBtn.className = 'btn sm icon-btn';
+      infoBtn.title = 'Информация о папке';
+      infoBtn.innerHTML = infoSvg();
+      infoBtn.onclick = () => this.openFolderInfoModal();
+
+      bcRow.append(bc, infoBtn);
+      header.appendChild(bcRow);
     }
 
+    // 3. Сортировка слева + (Теги и Переключатель вида) справа
     const ctrl = document.createElement('div');
     ctrl.className = 'controls-bar';
-
-    const viewGroup = document.createElement('div');
-    viewGroup.className = 'controls-group';
-    [
-      { id: 'table', label: 'Список', mode: 'table' },
-      { id: 'g1', label: '1', mode: 'grid', cols: 1 },
-      { id: 'g2', label: '2', mode: 'grid', cols: 2 },
-      { id: 'g3', label: '3', mode: 'grid', cols: 3 },
-      { id: 'g4', label: '4', mode: 'grid', cols: 4 }
-    ].forEach((m) => {
-      const active = m.mode === 'table'
-        ? st.viewMode === 'table'
-        : st.viewMode === 'grid' && st.gridCols === m.cols;
-      const b = document.createElement('button');
-      b.className = 'btn sm' + (active ? ' active' : '');
-      b.textContent = m.label;
-      b.onclick = () => {
-        this.store.set({ viewMode: m.mode, gridCols: m.cols || st.gridCols });
-        this.render();
-      };
-      viewGroup.appendChild(b);
-    });
-    ctrl.appendChild(viewGroup);
 
     const sortGroup = document.createElement('div');
     sortGroup.className = 'controls-group';
     [
       { key: 'name', label: 'Имя' },
       { key: 'size', label: 'Размер' },
-      { key: 'mtime', label: 'Дата' }
+      { key: 'mtime', label: 'Дата' },
+      { key: 'ext', label: 'Тип' }
     ].forEach((s) => {
       const active = st.sortBy === s.key;
       const arrow = active ? (st.sortDir === 'asc' ? ' ↑' : ' ↓') : '';
@@ -306,9 +423,25 @@ export class BrowserView {
       };
       sortGroup.appendChild(b);
     });
-    ctrl.appendChild(sortGroup);
+
+    const rightControls = document.createElement('div');
+    rightControls.className = 'controls-right';
+
+    const rightSlot = document.createElement('div');
+    rightSlot.className = 'controls-group';
+    this.slots.renderInto('browser:right-controls', rightSlot, { browser: this, state: st });
+
+    const viewBtn = document.createElement('button');
+    viewBtn.className = 'btn sm icon-btn';
+    viewBtn.title = st.viewMode === 'table' ? 'Вид: Список' : `Вид: Плитки (${st.gridCols})`;
+    viewBtn.innerHTML = viewModeSvg(st.viewMode, st.gridCols);
+    viewBtn.onclick = () => this.cycleViewMode();
+
+    rightControls.append(rightSlot, viewBtn);
+    ctrl.append(sortGroup, rightControls);
     header.appendChild(ctrl);
 
+    // 4. Панель тегов (показывается между кнопками и списком/плитками когда активна)
     const slotToolbar = document.createElement('div');
     slotToolbar.className = 'slot-toolbar';
     this.slots.renderInto('browser:toolbar', slotToolbar, { browser: this, state: st });
