@@ -16,7 +16,7 @@ if (CONFIG.ENABLE_ERUDA) {
     document.head.appendChild(script);
 }
 
-function debugLog (message) {})) }
+function debugLog (message) { navigator.sendBeacon('api.php?action=log', new URLSearchParams({ message })) }
 /* Использование: debugLog(`LOAD id=${id} "${note.title}" (${note.content.length} chars)`);
     Дистанционный лог на сервер (Beacon API):
 window.onerror = (msg, url, line) => {
