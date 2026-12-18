@@ -692,13 +692,10 @@ class MainActivity : Activity(), NativeBridge.UiActions {
             }
 
             val isActive = item.id == activeId
-            val row = TextView(this).apply {
-                text = if (item.icon.isNotBlank()) "${item.icon}  ${item.title}" else item.title
-                textSize = 16f
-                setTextColor(Color.parseColor(if (isActive) "#93c5fd" else "#e6edf3"))
-                if (isActive) setTypeface(null, Typeface.BOLD)
-                setPadding(dp(14), dp(11), dp(16), dp(11))
-                minWidth = dp(215)
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(12), dp(10), dp(14), dp(10))
                 if (isActive) {
                     background = GradientDrawable().apply {
                         setColor(Color.parseColor("#2E3B82F6"))
@@ -707,6 +704,19 @@ class MainActivity : Activity(), NativeBridge.UiActions {
                 }
                 setOnClickListener { onMenuItemSelected(item) }
             }
+            if (item.icon.isNotBlank()) {
+                row.addView(TextView(this).apply {
+                    text = item.icon
+                    textSize = 20f
+                    setPadding(0, 0, dp(10), 0)
+                })
+            }
+            row.addView(TextView(this).apply {
+                text = item.title
+                textSize = 16f
+                setTextColor(Color.parseColor(if (isActive) "#93c5fd" else "#e6edf3"))
+                if (isActive) setTypeface(null, Typeface.BOLD)
+            })
             menuCard.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 bottomMargin = dp(2)
             })

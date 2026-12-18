@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title> Notes DB </title>
+    <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+    <dialog id="left-sidebar">
+        <div class="sidebar-inner">
+            <div class="btn-group">
+                <button class="btn" data-action="section" title="New category">🗂️</button>
+                <button class="btn" data-action="favourite" title="Избранное">⭐</button>
+                <button class="btn" data-action="reminders" title="Напоминания">⏰</button>
+                <button class="btn" data-action="export" title="Export"> 📤</button>
+            </div>
+            <div id="items-list"></div>
+        </div>
+    </dialog>
+
+    <dialog id="right-sidebar">
+        <div class="sidebar-tabs">
+            <button id="btn-tab-toc" class="active"> Оглавление </button>
+            <button id="btn-tab-search"> Поиск </button>
+            <button id="btn-close-right" title="Закрыть">✖</button>
+        </div>
+        <div class="sidebar-inner right-sidebar-inner">
+            <div id="tab-toc-content" class="tab-content active">
+                <div id="toc-list"></div>
+            </div>
+            <div id="tab-search-content" class="tab-content">
+                <div class="search-input-wrap">
+                    <input type="text" id="search-input" placeholder="..." spellcheck="false">
+                    <button id="search-clear-btn" title="Clear" tabindex="-1">✕</button>
+                </div>
+                <div id="search-results">
+                    <div id="search-live-results"></div>
+                    <div id="search-deep-results"></div>
+                </div>
+                <button id="search-action-btn" class="btn"> Поиск </button>
+            </div>
+        </div>
+    </dialog>
+
+<main>
+<div class="title-container">
+    <input type="text" id="note-title" placeholder="Заголовок...">
+    <div id="note-breadcrumb" style="display:none"></div>
+    <div id="save-status" title="Сохранить"></div>
+</div>
+<div id="note-char-count" class="hidden"></div>
+<div id="in-note-search-bar" class="hidden">
+    <span id="in-note-search-text">Поиск...</span>
+    <div class="in-note-search-controls">
+        <span id="in-note-search-counter">0 / 0</span>
+        <button id="in-note-search-prev" title="Пред.">ᐱ</button>
+        <button id="in-note-search-next" title="След.">ᐯ</button>
+        <button id="in-note-search-close" title="Закрыть">✖</button>
+    </div>
+</div>
+<div id="note-content" contenteditable="true" spellcheck="false"></div>
+<textarea id="note-source" spellcheck="false"></textarea>
+</main>
+
+<div id="md-toolbar" class="toolbar-right">
+    <button data-cmd="source" title="Source">
+        <svg><path d="m18 16 4-4-4-4"/><path d="m6 8-4 4 4 4"/><path d="m14.5 4-5 16"/></svg>
+    </button>
+    <button data-cmd="select" title="Режим выделения строк">🖍️</button>
+    <button data-cmd="clear" title="Очистить стили">
+        <svg><path d="M13.5 10.5 22 2"/><path d="M14.734 13.841a2 2 0 00-.314-2.42L12.58 9.58a2 2 0 00-2.421-.314l-7.657 4.461A1 1 0 002.3 15.3l6.403 6.403a1 1 0 001.571-.204z"/><path d="m5 18 2-2"/><path d="m7.699 10.7 5.602 5.601"/></svg>
+    </button>
+    <div class="toolbar-divider"></div>
+    <button data-cmd="search" title="Поиск">🔍</button>
+    <div class="toolbar-divider"></div>
+    <button data-cmd="undo" title="Undo">
+        <svg><path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"/></svg>
+    </button>
+    <button data-cmd="redo" title="Redo">
+        <svg><path d="M21 7v6h-6"/><path d="M3 17a9 9 0 0 1 9-9 9 9 0 0 1 6 2.3l3 2.7"/></svg>
+    </button>
+    <div class="toolbar-divider"></div>
+    <button data-cmd="h1" title="H1">
+        <svg><path d="M18 20V4"/><path d="M6 12H18"/><path d="M6 20V4"/></svg>
+    </button>
+    <button data-cmd="sep" title="Separator">
+        <svg><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+    </button>
+    <button data-cmd="code" title="Code">
+        <svg><path d="m16 18 6-6-6-6"/><path d="m8 6-6 6 6 6"/></svg>
+    </button>
+    <div class="toolbar-divider"></div>
+    <button data-cmd="cut">✂️</button>
+    <button data-cmd="copy">
+        <svg><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
+    </button>
+    <div class="toolbar-divider"></div>
+    <button data-cmd="dashboard" title="Favourite">⭐</button>
+    <div class="toolbar-divider"></div>
+    <button data-cmd="save" title="Save">💾</button>
+    <div class="toolbar-divider"></div>
+</div>
+
+<script src="https://app.local/__core/bridge.js"></script>
+<script>
+    window.onerror = function(msg, url, line, col, error) {
+        if (msg === 'Script error.' || msg === 'Uncaught Script error') return true;
+        console.error('❌', { msg, url, line, col, stack: error?.stack });
+        return false;
+    };
+    window.onunhandledrejection = function(event) {
+        console.error('Promise Error:', event.reason);
+    };
+</script>
+<script src="./libs/marked.min.js"></script>
+<script type="module" src="main.js"></script>
+</body>
+</html>
