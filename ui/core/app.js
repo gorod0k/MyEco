@@ -59,7 +59,6 @@ async function bootstrap() {
     }
   };
 
-  // Настройки Галереи: вынесены из ядра в plugins/gallery/settings.json (allowed_sdcard_dirs)
   const initialDirs = Array.isArray(config.extra?.roots) && config.extra.roots.length > 0
     ? config.extra.roots
     : DEFAULT_ALLOWED_DIRS;
@@ -94,7 +93,6 @@ async function bootstrap() {
   const settingsScreen = createSettingsScreen(api);
   api.settings.registerSection = settingsScreen.registerSection;
 
-  // Параграф настроек плагина Галерея
   api.settings.registerSection({
     id: 'gallery',
     title: 'Плагин Галерея',
@@ -182,36 +180,37 @@ async function bootstrap() {
 
   const logsScreen = createLogsScreen(api);
 
+  // Порядок в меню: Логи -> Настройки -> Галерея
   screens.register({
-    id: 'browser',
-    title: 'Галерея',
-    icon: '🖼️',
+    id: 'logs',
+    title: 'Логи',
+    icon: '🐞',
     order: 10,
-    mount: (host) => {
-      browser.rootEl = host;
-      if (store.get().currentPath) browser.render();
-    }
+    mount: logsScreen.mount,
+    unmount: logsScreen.unmount
   });
 
   screens.register({
     id: 'settings',
     title: 'Настройки',
     icon: '⚙️',
-    order: 90,
+    order: 20,
     mount: settingsScreen.mount
   });
 
   screens.register({
-    id: 'logs',
-    title: 'Логи',
-    icon: '🐞',
-    order: 95,
-    mount: logsScreen.mount,
-    unmount: logsScreen.unmount
+    id: 'browser',
+    title: 'Галерея',
+    icon: '🖼️',
+    order: 30,
+    mount: (host) => {
+      browser.rootEl = host;
+      if (store.get().currentPath) browser.render();
+    }
   });
 
   screens.registerMenuAction({
-    title: 'Обновить UI',
+    title: 'Reload UI',
     icon: '↻',
     onClick: () => window.Native.call('system.reload')
   });
@@ -220,7 +219,6 @@ async function bootstrap() {
     screens.toggleMenu();
   });
 
-  // Загружаем плагины
   let pluginNames = Array.isArray(config.extra?.plugins) ? config.extra.plugins : null;
   if (!pluginNames || pluginNames.length === 0) {
     try {
@@ -245,7 +243,6 @@ async function bootstrap() {
     }
   }
 
-  // Системная кнопка "Назад" + выход по двойному "Назад"
   let lastExitBackAt = 0;
   window.addEventListener('system:back', (ev) => {
     const ctx = { handled: false };

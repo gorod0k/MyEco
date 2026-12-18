@@ -32,7 +32,7 @@ function viewModeSvg(mode, cols) {
 }
 
 function infoSvg() {
-  return `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="display:block"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>`;
+  return `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:block"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><circle cx="12" cy="8" r="1.2" fill="currentColor" stroke="none"/></svg>`;
 }
 
 export class BrowserView {
@@ -345,7 +345,7 @@ export class BrowserView {
     const header = document.createElement('header');
     header.className = 'app-header';
 
-    // 1. Разрешенные корневые папки (без кнопки Папки/Конфиг)
+    // 1. Разрешенные корневые папки
     const rootsBar = document.createElement('div');
     rootsBar.className = 'roots-bar';
     roots.forEach((r) => {
@@ -357,11 +357,8 @@ export class BrowserView {
     });
     header.appendChild(rootsBar);
 
-    // 2. Хлебные крошки (с переносом строки) + справа иконка инфо о папке
+    // 2. Хлебные крошки (с переносом строки) + иконка инфо сразу после последней крошки
     if (st.currentRoot) {
-      const bcRow = document.createElement('div');
-      bcRow.className = 'breadcrumbs-row';
-
       const bc = document.createElement('div');
       bc.className = 'breadcrumbs';
       const rel = st.currentPath.slice(st.currentRoot.path.length).replace(/^\/+/, '');
@@ -390,13 +387,13 @@ export class BrowserView {
       });
 
       const infoBtn = document.createElement('button');
-      infoBtn.className = 'btn sm icon-btn';
+      infoBtn.className = 'btn sm icon-btn crumb-info-btn';
       infoBtn.title = 'Информация о папке';
       infoBtn.innerHTML = infoSvg();
       infoBtn.onclick = () => this.openFolderInfoModal();
+      bc.appendChild(infoBtn);
 
-      bcRow.append(bc, infoBtn);
-      header.appendChild(bcRow);
+      header.appendChild(bc);
     }
 
     // 3. Сортировка слева + (Теги и Переключатель вида) справа
@@ -441,7 +438,7 @@ export class BrowserView {
     ctrl.append(sortGroup, rightControls);
     header.appendChild(ctrl);
 
-    // 4. Панель тегов (показывается между кнопками и списком/плитками когда активна)
+    // 4. Панель тегов
     const slotToolbar = document.createElement('div');
     slotToolbar.className = 'slot-toolbar';
     this.slots.renderInto('browser:toolbar', slotToolbar, { browser: this, state: st });

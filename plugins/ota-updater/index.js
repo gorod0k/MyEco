@@ -1,7 +1,7 @@
 const DEFAULTS = {
-  repo: '',       // формат: username/MyEco
+  repo: '',
   branch: 'main',
-  token: '',      // пусто для публичного репо, PAT для приватного
+  token: '',
   syncUi: true,
   syncPlugins: true
 };
@@ -102,7 +102,7 @@ export async function init(api) {
     card.className = 'modal-card';
     card.innerHTML = `
       <div class="modal-header">
-        <span>OTA-обновление (${cfg.branch || 'main'})</span>
+        <span>Github OTA update (${cfg.branch || 'main'})</span>
         <button class="btn sm" id="ota-close">✕</button>
       </div>
       <div class="modal-body">
@@ -112,7 +112,7 @@ export async function init(api) {
         </div>
         <div id="ota-log" class="logs-box" style="max-height:200px"></div>
         <div class="controls-group" id="ota-actions" style="display:none;margin-top:4px">
-          <button class="btn primary btn-save-center" id="ota-reload">Перезагрузить UI</button>
+          <button class="btn primary btn-save-center" id="ota-reload">Reload UI</button>
         </div>
       </div>
     `;
@@ -217,7 +217,7 @@ export async function init(api) {
 
   api.settings.registerSection({
     id: 'ota-updater',
-    title: 'Плагин OTA-обновление',
+    title: 'Плагин Github OTA update',
     order: 30,
     render: (el) => {
       el.innerHTML = `
@@ -271,7 +271,7 @@ export async function init(api) {
   });
 
   api.screens.registerMenuAction({
-    title: 'OTA-обновление',
+    title: 'Github OTA update',
     icon: '☁️',
     onClick: () => runOtaModal(false)
   });
