@@ -1,8 +1,12 @@
 package com.myeco.app
 
+import android.graphics.Bitmap
+import android.graphics.ImageDecoder
+import android.os.Build
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.util.Locale
@@ -50,8 +54,10 @@ class VirtualServer(
                     }
                   });
                 },
-                mediaUrl: function (path) {
-                  return 'https://app.local/media?path=' + encodeURIComponent(path);
+                mediaUrl: function (path, maxSize) {
+                  let url = 'https://app.local/media?path=' + encodeURIComponent(path);
+                  if (maxSize) url += '&max=' + encodeURIComponent(maxSize);
+                  return url;
                 }
               };
 
@@ -97,7 +103,8 @@ class VirtualServer(
                 logger("WARN", "Media not found: $filePath")
                 return textResponse(404, "Not Found", "text/plain", "Not found: $filePath", noCache = true)
             }
-            return streamFile(file, noCache = false)
+            val maxSize = url.getQueryParameter("max")?.toIntOrNull() ?: 0
+            return streamFile(file, noCache = false, maxSize = maxSize)
         }
 
         val cfg = configProvider()
@@ -131,10 +138,43 @@ class VirtualServer(
             return textResponse(404, "Not Found", "text/plain", "File not found: ${target.absolutePath}", noCache = true)
         }
 
-        return streamFile(target, noCache = true)
+        return streamFile(target, noCache = true, maxSize = 0)
     }
 
-    private fun streamFile(file: File, noCache: Boolean): WebResourceResponse {
+    private fun streamFile(file: File, noCache: Boolean, maxSize: Int): WebResourceResponse {
+        val ext = file.name.substringAfterLast('.', "").lowercase(Locale.US)
+        if ((ext == "heic" || ext == "heif") && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            try {
+                val source = ImageDecoder.createSource(file)
+                val bmp = ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    if (maxSize > 0) {
+                        val w = info.size.width
+                        val h = info.size.height
+                        if (w > maxSize || h > maxSize) {
+                            val ratio = maxSize.toFloat() / maxOf(w, h)
+                            decoder.setTargetSize(
+                                (w * ratio).toInt().coerceAtLeast(1),
+                                (h * ratio).toInt().coerceAtLeast(1)
+                            )
+                        }
+                    }
+                }
+                val baos = ByteArrayOutputStream()
+                bmp.compress(Bitmap.CompressFormat.JPEG, 90, baos)
+                bmp.recycle()
+                val bytes = baos.toByteArray()
+                val headers = mutableMapOf(
+                    "Access-Control-Allow-Origin" to "*",
+                    "Cache-Control" to "private, max-age=3600",
+                    "ETag" to "\"${file.length()}-${file.lastModified()}-$maxSize\""
+                )
+                return WebResourceResponse("image/jpeg", null, 200, "OK", headers, ByteArrayInputStream(bytes))
+            } catch (t: Throwable) {
+                logger("WARN", "HEIC decode failed for ${file.name}: ${t.message}")
+            }
+        }
+
         val mime = guessMime(file.name)
         val isText = mime.startsWith("text/") ||
             mime == "application/javascript" ||

@@ -1,6 +1,6 @@
 import { TouchController } from './TouchController.js';
 
-const SUPPORTED_EXTS = ['jpg', 'jpeg', 'png', 'webp', 'gif', 'svg', 'avif', 'bmp'];
+const SUPPORTED_EXTS = ['jpg', 'jpeg', 'png', 'webp', 'gif', 'svg', 'avif', 'bmp', 'heic', 'heif'];
 
 export async function init(api) {
   let active = null;
@@ -20,7 +20,6 @@ export async function init(api) {
     img.className = 'viewer-img';
     stage.appendChild(img);
 
-    // Top Overlay
     const topBar = document.createElement('div');
     topBar.className = 'viewer-overlay-top';
 
@@ -40,7 +39,6 @@ export async function init(api) {
     topActions.append(slotTop, closeBtn);
     topBar.append(titleEl, topActions);
 
-    // Bottom Overlay
     const bottomBar = document.createElement('div');
     bottomBar.className = 'viewer-overlay-bottom';
 

@@ -5,6 +5,7 @@ import android.content.Intent
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.webkit.JavascriptInterface
+import android.webkit.MimeTypeMap
 import android.webkit.WebView
 import android.widget.Toast
 import androidx.core.content.FileProvider
@@ -15,6 +16,7 @@ import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.util.Locale
 
 class NativeBridge(
     private val activity: Activity,
@@ -61,14 +63,12 @@ class NativeBridge(
 
     private suspend fun dispatch(method: String, params: JSONObject): Any {
         return when (method) {
-            // --- CONFIG ---
             "config.get" -> configManager.load().toJson()
             "config.openEditor" -> {
                 webView.post { uiActions.openConfigEditor() }
                 JSONObject().put("ok", true)
             }
 
-            // --- FILESYSTEM ---
             "fs.listDir" -> fsHelper.listDir(params.getString("path"))
             "fs.stat" -> fsHelper.stat(params.getString("path"))
             "fs.exists" -> JSONObject().put("exists", File(params.getString("path")).exists())
@@ -104,7 +104,6 @@ class NativeBridge(
             "fs.zip" -> fsHelper.zip(params.getJSONArray("sources"), params.getString("destZip"))
             "fs.unzip" -> fsHelper.unzip(params.getString("zipPath"), params.getString("destDir"))
 
-            // --- SQLITE ---
             "db.open" -> {
                 dbManager.open(params.getString("alias"), params.getString("path"))
                 JSONObject().put("ok", true)
@@ -134,10 +133,8 @@ class NativeBridge(
             "db.schema" -> dbManager.schema(params.getString("alias"))
             "db.listOpen" -> JSONObject().put("databases", dbManager.listOpen())
 
-            // --- MEDIA & EXIF ---
             "media.getExif" -> getExif(params.getString("path"))
 
-            // --- NOTIFICATIONS ---
             "notify.hasPermission" -> JSONObject().put("granted", notifyHelper.hasPermission())
             "notify.requestPermission" -> notifyHelper.requestPermission(activity)
             "notify.createChannel" -> notifyHelper.createChannel(params)
@@ -148,7 +145,6 @@ class NativeBridge(
             "notify.schedule" -> notifyHelper.schedule(params)
             "notify.cancelScheduled" -> notifyHelper.cancelScheduled(params.getInt("id"))
 
-            // --- SYSTEM ---
             "system.toast" -> {
                 val text = params.optString("text", "")
                 webView.post { Toast.makeText(activity, text, Toast.LENGTH_SHORT).show() }
@@ -205,6 +201,11 @@ class NativeBridge(
         }
     }
 
+    private fun guessMimeType(file: File): String {
+        val ext = file.extension.lowercase(Locale.US)
+        return MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "*/*"
+    }
+
     private fun shareFiles(paths: JSONArray) {
         val uris = ArrayList<Uri>()
         for (i in 0 until paths.length()) {
@@ -215,14 +216,15 @@ class NativeBridge(
         }
         if (uris.isEmpty()) return
 
+        val mime = if (uris.size == 1) guessMimeType(File(paths.getString(0))) else "*/*"
         val intent = if (uris.size == 1) {
             Intent(Intent.ACTION_SEND).apply {
-                type = "image/*"
+                type = mime
                 putExtra(Intent.EXTRA_STREAM, uris[0])
             }
         } else {
             Intent(Intent.ACTION_SEND_MULTIPLE).apply {
-                type = "image/*"
+                type = mime
                 putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
             }
         }
@@ -237,10 +239,16 @@ class NativeBridge(
         if (!f.exists()) return
         val uri = FileProvider.getUriForFile(activity, "${activity.packageName}.fileprovider", f)
         val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, "image/*")
+            setDataAndType(uri, guessMimeType(f))
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        webView.post { activity.startActivity(intent) }
+        webView.post {
+            try {
+                activity.startActivity(intent)
+            } catch (_: Exception) {
+                Toast.makeText(activity, "Нет приложения для открытия файла", Toast.LENGTH_SHORT).show()
+            }
+        }
     }
 
     private fun sendResult(id: String, ok: Boolean, payload: Any) {

@@ -1,5 +1,12 @@
 import { formatSize, formatDate, naturalCompare, getExt } from './Formatters.js';
 
+const IMAGE_EXTS = new Set(['jpg', 'jpeg', 'png', 'webp', 'gif', 'svg', 'avif', 'bmp', 'heic', 'heif']);
+
+function folderSvg(isHidden, size = 20) {
+  const color = isHidden ? '#6e7681' : '#eab308';
+  return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="${color}" style="display:block;flex-shrink:0"><path d="M10 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z"/></svg>`;
+}
+
 export class BrowserView {
   constructor({ rootEl, config, store, events, slots }) {
     this.rootEl = rootEl;
@@ -8,9 +15,9 @@ export class BrowserView {
     this.events = events;
     this.slots = slots;
 
-    this.fileHandlers = new Map(); // ext -> fn(file, context)
-    this.filters = [];             // fn(item, state) => boolean
-    this.enrichers = [];           // async fn(items)
+    this.fileHandlers = new Map();
+    this.filters = [];
+    this.enrichers = [];
   }
 
   registerFileHandler(extensions, handler) {
@@ -42,11 +49,7 @@ export class BrowserView {
     this.render();
     try {
       const res = await window.Native.call('fs.listDir', { path: dirPath });
-      const items = res.items.filter((item) => {
-        if (item.name.startsWith('.')) return false;
-        if (item.isDir) return true;
-        return this.fileHandlers.has(getExt(item.name));
-      });
+      const items = res.items.filter((item) => item.name !== '.' && item.name !== '..');
 
       for (const enrich of this.enrichers) {
         await enrich(items);
@@ -66,7 +69,7 @@ export class BrowserView {
 
     const dirSign = st.sortDir === 'asc' ? 1 : -1;
     list.sort((a, b) => {
-      if (a.isDir !== b.isDir) return a.isDir ? -1 : 1; // папки всегда сверху
+      if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
       let cmp = 0;
       if (st.sortBy === 'name') cmp = naturalCompare(a.name, b.name);
       else if (st.sortBy === 'size') cmp = (a.size - b.size) || naturalCompare(a.name, b.name);
@@ -81,7 +84,7 @@ export class BrowserView {
   }
 
   getSortedOpenableFiles() {
-    return this.store.get().visibleItems.filter((i) => !i.isDir);
+    return this.store.get().visibleItems.filter((i) => !i.isDir && this.fileHandlers.has(getExt(i.name)));
   }
 
   navigateUp() {
@@ -104,6 +107,8 @@ export class BrowserView {
         files: this.getSortedOpenableFiles(),
         browser: this
       });
+    } else {
+      window.Native.call('system.openExternal', { path: item.path });
     }
   }
 
@@ -128,11 +133,77 @@ export class BrowserView {
   syncSelectionDom() {
     const sel = this.store.get().selection;
     this.rootEl.querySelectorAll('[data-item-path]').forEach((el) => {
-      const p = el.dataset.itemPath;
-      const checked = sel.has(p);
-      el.classList.toggle('selected', checked);
-      const cb = el.querySelector('input[type="checkbox"]');
-      if (cb) cb.checked = checked;
+      el.classList.toggle('selected', sel.has(el.dataset.itemPath));
+    });
+  }
+
+  attachInteractions(el, item) {
+    let pressTimer = null;
+    let startX = 0;
+    let startY = 0;
+    let moved = false;
+    let longPressed = false;
+
+    const clearTimer = () => {
+      if (pressTimer) {
+        clearTimeout(pressTimer);
+        pressTimer = null;
+      }
+    };
+
+    el.addEventListener('touchstart', (e) => {
+      if (e.touches.length !== 1) {
+        clearTimer();
+        return;
+      }
+      const t = e.touches[0];
+      startX = t.clientX;
+      startY = t.clientY;
+      moved = false;
+      longPressed = false;
+
+      if (!item.isDir) {
+        clearTimer();
+        pressTimer = setTimeout(() => {
+          pressTimer = null;
+          if (!moved) {
+            longPressed = true;
+            try { navigator.vibrate?.(20); } catch (_) {}
+            const isSel = this.store.get().selection.has(item.path);
+            this.toggleSelect(item.path, !isSel);
+          }
+        }, 420);
+      }
+    }, { passive: true });
+
+    el.addEventListener('touchmove', (e) => {
+      if (moved || e.touches.length !== 1) {
+        clearTimer();
+        return;
+      }
+      const t = e.touches[0];
+      if (Math.hypot(t.clientX - startX, t.clientY - startY) > 10) {
+        moved = true;
+        clearTimer();
+      }
+    }, { passive: true });
+
+    el.addEventListener('touchend', clearTimer, { passive: true });
+    el.addEventListener('touchcancel', clearTimer, { passive: true });
+    el.addEventListener('contextmenu', (e) => e.preventDefault());
+
+    el.addEventListener('click', (e) => {
+      if (longPressed) {
+        longPressed = false;
+        e.preventDefault();
+        return;
+      }
+      const sel = this.store.get().selection;
+      if (!item.isDir && sel.size > 0) {
+        this.toggleSelect(item.path, !sel.has(item.path));
+        return;
+      }
+      this.openItem(item);
     });
   }
 
@@ -142,11 +213,9 @@ export class BrowserView {
 
     this.rootEl.innerHTML = '';
 
-    // Header
     const header = document.createElement('header');
     header.className = 'app-header';
 
-    // 1. Roots
     const rootsBar = document.createElement('div');
     rootsBar.className = 'roots-bar';
     roots.forEach((r) => {
@@ -163,7 +232,6 @@ export class BrowserView {
     rootsBar.appendChild(cfgBtn);
     header.appendChild(rootsBar);
 
-    // 2. Breadcrumbs
     if (st.currentRoot) {
       const bc = document.createElement('div');
       bc.className = 'breadcrumbs';
@@ -193,20 +261,18 @@ export class BrowserView {
       header.appendChild(bc);
     }
 
-    // 3. View & Sort Controls
     const ctrl = document.createElement('div');
     ctrl.className = 'controls-bar';
 
     const viewGroup = document.createElement('div');
     viewGroup.className = 'controls-group';
-    const modes = [
+    [
       { id: 'table', label: 'Список', mode: 'table' },
       { id: 'g1', label: '1', mode: 'grid', cols: 1 },
       { id: 'g2', label: '2', mode: 'grid', cols: 2 },
       { id: 'g3', label: '3', mode: 'grid', cols: 3 },
       { id: 'g4', label: '4', mode: 'grid', cols: 4 }
-    ];
-    modes.forEach((m) => {
+    ].forEach((m) => {
       const active = m.mode === 'table'
         ? st.viewMode === 'table'
         : st.viewMode === 'grid' && st.gridCols === m.cols;
@@ -243,7 +309,6 @@ export class BrowserView {
     ctrl.appendChild(sortGroup);
     header.appendChild(ctrl);
 
-    // 4. Slot: browser:toolbar
     const slotToolbar = document.createElement('div');
     slotToolbar.className = 'slot-toolbar';
     this.slots.renderInto('browser:toolbar', slotToolbar, { browser: this, state: st });
@@ -251,7 +316,6 @@ export class BrowserView {
 
     this.rootEl.appendChild(header);
 
-    // Body
     const body = document.createElement('main');
     body.className = 'browser-body';
 
@@ -284,10 +348,11 @@ export class BrowserView {
       body.appendChild(this.renderGrid(pageItems, st));
     }
 
-    body.appendChild(this.renderPagination(st.page, totalPages, total));
+    const pager = this.renderPagination(st.page, totalPages, total);
+    if (pager) body.appendChild(pager);
+
     this.rootEl.appendChild(body);
 
-    // Bulk bar container
     this.bulkContainer = document.createElement('div');
     this.rootEl.appendChild(this.bulkContainer);
     this.renderBulkBar();
@@ -299,7 +364,6 @@ export class BrowserView {
     table.innerHTML = `
       <thead>
         <tr>
-          <th class="col-check"></th>
           <th>Имя</th>
           <th class="col-size">Размер</th>
           <th class="col-date">Дата</th>
@@ -310,26 +374,25 @@ export class BrowserView {
     const tbody = table.querySelector('tbody');
 
     items.forEach((item) => {
+      const isHiddenDir = item.isDir && item.name.startsWith('.');
       const tr = document.createElement('tr');
-      tr.className = 'row-item' + (st.selection.has(item.path) ? ' selected' : '');
+      tr.className = 'row-item'
+        + (st.selection.has(item.path) ? ' selected' : '')
+        + (isHiddenDir ? ' is-hidden-dir' : '');
       tr.dataset.itemPath = item.path;
-
-      const tdCheck = document.createElement('td');
-      tdCheck.className = 'col-check';
-      if (!item.isDir) {
-        const cb = document.createElement('input');
-        cb.type = 'checkbox';
-        cb.checked = st.selection.has(item.path);
-        cb.onclick = (e) => e.stopPropagation();
-        cb.onchange = (e) => this.toggleSelect(item.path, e.target.checked);
-        tdCheck.appendChild(cb);
-      }
 
       const tdName = document.createElement('td');
       const wrap = document.createElement('div');
       wrap.className = 'name-cell';
+
       const icon = document.createElement('span');
-      icon.textContent = item.isDir ? '📁' : '🖼️';
+      icon.className = 'row-icon';
+      if (item.isDir) {
+        icon.innerHTML = folderSvg(isHiddenDir, 18);
+      } else {
+        icon.textContent = IMAGE_EXTS.has(getExt(item.name)) ? '🖼️' : '📄';
+      }
+
       const info = document.createElement('div');
       const title = document.createElement('div');
       title.className = 'name-text';
@@ -353,8 +416,8 @@ export class BrowserView {
       tdDate.className = 'col-date';
       tdDate.textContent = formatDate(item.mtime);
 
-      tr.append(tdCheck, tdName, tdSize, tdDate);
-      tr.onclick = () => this.openItem(item);
+      tr.append(tdName, tdSize, tdDate);
+      this.attachInteractions(tr, item);
       tbody.appendChild(tr);
     });
 
@@ -366,47 +429,64 @@ export class BrowserView {
     grid.className = `file-grid cols-${st.gridCols}`;
 
     items.forEach((item) => {
+      const isHiddenDir = item.isDir && item.name.startsWith('.');
+      const ext = getExt(item.name);
+      const isImage = !item.isDir && IMAGE_EXTS.has(ext);
+
       const tile = document.createElement('div');
-      tile.className = 'tile' + (st.selection.has(item.path) ? ' selected' : '');
+      tile.className = 'tile'
+        + (st.selection.has(item.path) ? ' selected' : '')
+        + (isHiddenDir ? ' is-hidden-dir' : '');
       tile.dataset.itemPath = item.path;
 
       const thumbWrap = document.createElement('div');
       thumbWrap.className = 'tile-thumb-wrap';
 
-      if (!item.isDir) {
-        const checkWrap = document.createElement('label');
-        checkWrap.className = 'tile-check-wrap';
-        checkWrap.onclick = (e) => e.stopPropagation();
-        const cb = document.createElement('input');
-        cb.type = 'checkbox';
-        cb.checked = st.selection.has(item.path);
-        cb.onchange = (e) => this.toggleSelect(item.path, e.target.checked);
-        checkWrap.appendChild(cb);
-        thumbWrap.appendChild(checkWrap);
-
+      if (item.isDir) {
+        const folderIcon = document.createElement('div');
+        folderIcon.innerHTML = folderSvg(isHiddenDir, st.gridCols >= 4 ? 30 : 42);
+        thumbWrap.appendChild(folderIcon);
+      } else if (isImage) {
         const img = document.createElement('img');
         img.className = 'tile-thumb';
         img.loading = 'lazy';
         img.decoding = 'async';
-        img.src = window.Native.mediaUrl(item.path);
+        const thumbMax = (ext === 'heic' || ext === 'heif') ? 480 : 0;
+        img.src = window.Native.mediaUrl(item.path, thumbMax);
         img.alt = item.name;
         thumbWrap.appendChild(img);
       } else {
-        const folderIcon = document.createElement('div');
-        folderIcon.className = 'tile-folder-icon';
-        folderIcon.textContent = '📁';
-        thumbWrap.appendChild(folderIcon);
+        const ph = document.createElement('div');
+        ph.className = 'tile-file-placeholder';
+        const badge = document.createElement('div');
+        badge.className = 'tile-file-ext-big';
+        badge.textContent = ext || 'FILE';
+        ph.appendChild(badge);
+        thumbWrap.appendChild(ph);
       }
 
       const info = document.createElement('div');
       info.className = 'tile-info';
+
       const nameEl = document.createElement('div');
       nameEl.className = 'tile-name';
       nameEl.textContent = item.name;
-      const metaEl = document.createElement('div');
-      metaEl.className = 'tile-meta';
-      metaEl.textContent = formatSize(item.size, item.isDir);
-      info.append(nameEl, metaEl);
+
+      const metaRow = document.createElement('div');
+      metaRow.className = 'tile-meta-row';
+
+      const sizeSpan = document.createElement('span');
+      sizeSpan.textContent = formatSize(item.size, item.isDir);
+      metaRow.appendChild(sizeSpan);
+
+      if (!item.isDir && ext) {
+        const extSpan = document.createElement('span');
+        extSpan.className = 'tile-ext';
+        extSpan.textContent = ext;
+        metaRow.appendChild(extSpan);
+      }
+
+      info.append(nameEl, metaRow);
 
       if (!item.isDir) {
         const badges = document.createElement('div');
@@ -416,7 +496,7 @@ export class BrowserView {
       }
 
       tile.append(thumbWrap, info);
-      tile.onclick = () => this.openItem(item);
+      this.attachInteractions(tile, item);
       grid.appendChild(tile);
     });
 
@@ -424,6 +504,8 @@ export class BrowserView {
   }
 
   renderPagination(page, totalPages, total) {
+    if (totalPages <= 1) return null;
+
     const bar = document.createElement('div');
     bar.className = 'pagination';
 
