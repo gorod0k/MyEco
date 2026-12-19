@@ -40,6 +40,8 @@ import android.widget.TextView
 import android.widget.Toast
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
+import androidx.webkit.WebSettingsCompat
+import androidx.webkit.WebViewFeature
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -61,6 +63,7 @@ class MainActivity : Activity(), NativeBridge.UiActions {
         val kind: String,
         val tabId: String = "",
         val url: String = "",
+        val darkMode: Boolean = false,
         val separatorBefore: Boolean = false
     )
 
@@ -75,7 +78,6 @@ class MainActivity : Activity(), NativeBridge.UiActions {
     private lateinit var webViewContainer: FrameLayout
     private lateinit var permissionBanner: LinearLayout
 
-    // Нативная аварийная панель [ Логи | Настройки ]
     private lateinit var nativePanel: LinearLayout
     private lateinit var tabLogsBtn: Button
     private lateinit var tabSettingsBtn: Button
@@ -87,15 +89,16 @@ class MainActivity : Activity(), NativeBridge.UiActions {
     private lateinit var uiInput: EditText
     private lateinit var pluginsInput: EditText
     private lateinit var entryInput: EditText
+    private lateinit var fontZoomInput: EditText
     private lateinit var extraInput: EditText
 
-    // Нативное выпадающее меню по кнопке ⚙
     private lateinit var menuOverlay: FrameLayout
     private lateinit var menuCard: LinearLayout
     private lateinit var fabButton: TextView
 
     private val webViews = LinkedHashMap<String, WebView>()
     private val webViewLoaded = HashMap<String, Boolean>()
+    private val webViewDarkMode = HashMap<String, Boolean>()
     private var activeTabKey = "core"
     private var coreLoadFailed = false
 
@@ -344,7 +347,6 @@ class MainActivity : Activity(), NativeBridge.UiActions {
             FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         )
 
-        // Нативное выпадающее меню поверх всех WebView
         menuOverlay = FrameLayout(this).apply {
             setBackgroundColor(Color.parseColor("#44000000"))
             visibility = View.GONE
@@ -476,7 +478,7 @@ class MainActivity : Activity(), NativeBridge.UiActions {
         }
         settingsInner.addView(nativeStatusView)
 
-        fun addField(label: String, multiline: Boolean = false): EditText {
+        fun addField(label: String, multiline: Boolean = false, numberOnly: Boolean = false): EditText {
             settingsInner.addView(TextView(this).apply {
                 text = label
                 textSize = 12f
@@ -488,14 +490,21 @@ class MainActivity : Activity(), NativeBridge.UiActions {
                 setBackgroundColor(Color.parseColor("#171a21"))
                 setPadding(dp(10), dp(10), dp(10), dp(10))
                 textSize = 13f
-                if (multiline) {
-                    inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
-                    minLines = 5
-                    maxLines = 12
-                    typeface = Typeface.MONOSPACE
-                } else {
-                    inputType = InputType.TYPE_CLASS_TEXT
-                    isSingleLine = true
+                when {
+                    multiline -> {
+                        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                        minLines = 4
+                        maxLines = 10
+                        typeface = Typeface.MONOSPACE
+                    }
+                    numberOnly -> {
+                        inputType = InputType.TYPE_CLASS_NUMBER
+                        isSingleLine = true
+                    }
+                    else -> {
+                        inputType = InputType.TYPE_CLASS_TEXT
+                        isSingleLine = true
+                    }
                 }
                 settingsInner.addView(this)
             }
@@ -504,6 +513,7 @@ class MainActivity : Activity(), NativeBridge.UiActions {
         uiInput = addField("Путь к папке UI")
         pluginsInput = addField("Путь к папке плагинов")
         entryInput = addField("Стартовый файл UI")
+        fontZoomInput = addField("Масштаб шрифтов (%)", numberOnly = true)
         extraInput = addField("Доп. конфиг (databases, plugins JSON)", multiline = true)
 
         val saveBtn = Button(this).apply {
@@ -539,7 +549,9 @@ class MainActivity : Activity(), NativeBridge.UiActions {
             builtInZoomControls = false
             displayZoomControls = false
             cacheMode = WebSettings.LOAD_DEFAULT
+            textZoom = configManager.load().fontZoom
         }
+        applyDarkModeInternal(wv, webViewDarkMode[tabKey] == true)
 
         val bridge = NativeBridge(
             this, wv, tabKey, scope, configManager, dbManager, fsHelper, notifyHelper, intentHelper, this
@@ -612,13 +624,46 @@ class MainActivity : Activity(), NativeBridge.UiActions {
         return wv
     }
 
-    override fun openWebViewTab(id: String, url: String) {
+    private fun applyDarkModeInternal(wv: WebView, enabled: Boolean) {
+        try {
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
+                WebSettingsCompat.setAlgorithmicDarkeningAllowed(wv.settings, enabled)
+            }
+            @Suppress("DEPRECATION")
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU &&
+                WebViewFeature.isFeatureSupported(WebViewFeature.FORCE_DARK)
+            ) {
+                WebSettingsCompat.setForceDark(
+                    wv.settings,
+                    if (enabled) WebSettingsCompat.FORCE_DARK_ON else WebSettingsCompat.FORCE_DARK_OFF
+                )
+            }
+        } catch (t: Throwable) {
+            log("WARN", "applyDarkMode: ${t.message}")
+        }
+    }
+
+    override fun setWebViewDarkMode(id: String, enabled: Boolean) {
+        webViewDarkMode[id] = enabled
+        webViews[id]?.let { applyDarkModeInternal(it, enabled) }
+    }
+
+    override fun applyFontZoom(zoom: Int) {
+        val safeZoom = zoom.coerceIn(50, 200)
+        webViews.values.forEach { wv ->
+            wv.settings.textZoom = safeZoom
+        }
+    }
+
+    override fun openWebViewTab(id: String, url: String, hidden: Boolean, darkMode: Boolean) {
+        webViewDarkMode[id] = darkMode
         val existed = webViews.containsKey(id)
         val wv = getOrCreateWebView(id)
-        showWebViewTab(id)
+        applyDarkModeInternal(wv, darkMode)
+        if (!hidden) showWebViewTab(id)
         if (!existed || wv.url == null) {
             webViewLoaded[id] = false
-            log("INFO", "Opening tab [$id]: $url")
+            log("INFO", "Opening tab [$id] (hidden=$hidden, dark=$darkMode): $url")
             wv.loadUrl(url)
         }
     }
@@ -636,6 +681,7 @@ class MainActivity : Activity(), NativeBridge.UiActions {
         if (id == "core") return
         val wv = webViews.remove(id) ?: return
         webViewLoaded.remove(id)
+        webViewDarkMode.remove(id)
         webViewContainer.removeView(wv)
         try { wv.destroy() } catch (_: Exception) {}
         if (activeTabKey == id) showWebViewTab("core")
@@ -659,6 +705,7 @@ class MainActivity : Activity(), NativeBridge.UiActions {
                     kind = o.optString("kind", "screen"),
                     tabId = o.optString("tabId", o.getString("id")),
                     url = o.optString("url", ""),
+                    darkMode = o.optBoolean("darkMode", false),
                     separatorBefore = o.optBoolean("separatorBefore", false)
                 )
             )
@@ -726,7 +773,7 @@ class MainActivity : Activity(), NativeBridge.UiActions {
     private fun onMenuItemSelected(item: MenuItemSpec) {
         hideMenu()
         when (item.kind) {
-            "webview" -> openWebViewTab(item.tabId, item.url)
+            "webview" -> openWebViewTab(item.tabId, item.url, hidden = false, darkMode = item.darkMode)
             "reload" -> reloadTab(activeTabKey)
             "action" -> {
                 showWebViewTab("core")
@@ -756,6 +803,7 @@ class MainActivity : Activity(), NativeBridge.UiActions {
         uiInput.setText(cfg.uiPath)
         pluginsInput.setText(cfg.pluginsPath)
         entryInput.setText(cfg.entryFile)
+        fontZoomInput.setText(cfg.fontZoom.toString())
         extraInput.setText(cfg.extraJson)
         updateStatusBanner(validateConfig(cfg))
     }
@@ -789,14 +837,17 @@ class MainActivity : Activity(), NativeBridge.UiActions {
     }
 
     private fun saveNativeSettings() {
+        val zoom = (fontZoomInput.text.toString().trim().toIntOrNull() ?: 100).coerceIn(50, 200)
         val next = AppConfig(
             uiPath = uiInput.text.toString().trim().trimEnd('/'),
             pluginsPath = pluginsInput.text.toString().trim().trimEnd('/'),
             entryFile = entryInput.text.toString().trim().ifBlank { AppConfig.DEFAULT_ENTRY_FILE },
+            fontZoom = zoom,
             extraJson = extraInput.text.toString(),
             isConfigured = true
         )
         configManager.save(next)
+        applyFontZoom(zoom)
         val errors = validateConfig(next)
         updateStatusBanner(errors)
         if (errors.isNotEmpty()) {

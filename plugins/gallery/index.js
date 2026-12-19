@@ -20,12 +20,8 @@ function ensureCss() {
 export async function init(api) {
   ensureCss();
 
-  const initialDirs = Array.isArray(api.config.extra?.roots) && api.config.extra.roots.length > 0
-    ? api.config.extra.roots
-    : DEFAULT_ALLOWED_DIRS;
-
   let galleryCfg = await api.settings.loadPluginConfig('gallery', {
-    allowed_sdcard_dirs: initialDirs
+    allowed_sdcard_dirs: DEFAULT_ALLOWED_DIRS
   });
   if (!Array.isArray(galleryCfg.allowed_sdcard_dirs)) {
     galleryCfg.allowed_sdcard_dirs = DEFAULT_ALLOWED_DIRS;

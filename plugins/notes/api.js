@@ -15,6 +15,7 @@ export const FLAGS = {
 
 const DB_ALIAS = 'notes';
 let dbReady = false;
+let backupScheduled = false;
 
 async function ensureDb() {
   if (dbReady) return;
@@ -23,23 +24,27 @@ async function ensureDb() {
     throw new Error(`База notes.sqlite не найдена: ${NOTES_PATHS.dbPath}`);
   }
   await window.Native.call('db.open', { alias: DB_ALIAS, path: NOTES_PATHS.dbPath });
-  await window.Native.call('db.execute', {
-    alias: DB_ALIAS,
-    sql: 'CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)'
-  });
-  await window.Native.call('db.execute', {
-    alias: DB_ALIAS,
-    sql: `CREATE TABLE IF NOT EXISTS reminders (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      text TEXT NOT NULL,
-      target_date INTEGER NOT NULL,
-      advance_seconds INTEGER DEFAULT 0,
-      recurrence TEXT DEFAULT NULL,
-      snoozed_until INTEGER DEFAULT NULL,
-      status INTEGER DEFAULT 0
-    )`
-  });
   dbReady = true;
+}
+
+async function ensureAuxTables() {
+  await window.Native.call('db.transaction', {
+    alias: DB_ALIAS,
+    statements: [
+      { sql: 'CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)' },
+      {
+        sql: `CREATE TABLE IF NOT EXISTS reminders (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          text TEXT NOT NULL,
+          target_date INTEGER NOT NULL,
+          advance_seconds INTEGER DEFAULT 0,
+          recurrence TEXT DEFAULT NULL,
+          snoozed_until INTEGER DEFAULT NULL,
+          status INTEGER DEFAULT 0
+        )`
+      }
+    ]
+  });
 }
 
 function nowSec() {
@@ -64,6 +69,7 @@ function addRecurrence(tsSec, unit) {
 
 async function dailyBackup() {
   try {
+    await ensureAuxTables();
     const res = await window.Native.call('db.query', {
       alias: DB_ALIAS,
       sql: "SELECT value FROM meta WHERE key = 'last_backup_ts'"
@@ -125,11 +131,16 @@ async function dispatchAction(action, p) {
     return { TYPES, FLAGS: flags_const };
   }
 
+  // Быстрая загрузка списка БЕЗ тяжелого content
   if (action === 'list') {
-    await dailyBackup();
+    if (!backupScheduled) {
+      backupScheduled = true;
+      setTimeout(() => dailyBackup(), 1200);
+    }
     const res = await window.Native.call('db.query', {
       alias: DB_ALIAS,
-      sql: `SELECT *, CASE type WHEN 'G' THEN 'GROUP' WHEN 'N' THEN 'NOTE' ELSE 'UNKNOWN' END AS type_name
+      sql: `SELECT id, title, type, parent_id, updated_at, flags,
+            CASE type WHEN 'G' THEN 'GROUP' WHEN 'N' THEN 'NOTE' ELSE 'UNKNOWN' END AS type_name
             FROM items WHERE (COALESCE(flags, 0) & ?) = 0 ORDER BY type DESC, title ASC`,
       params: [FLAGS.DEL]
     });
@@ -138,6 +149,19 @@ async function dispatchAction(action, p) {
       item.flags_list = FLAGS.listNames(Number(item.flags || 0));
     });
     return items;
+  }
+
+  // Выборка 1 старой заметки с контентом только для DailyReview
+  if (action === 'daily_review_pick') {
+    const archiveId = parseInt(p.archive_id || '0', 10);
+    const res = await window.Native.call('db.query', {
+      alias: DB_ALIAS,
+      sql: `SELECT id, title, content, parent_id, updated_at FROM items
+            WHERE type = ? AND (COALESCE(flags, 0) & ?) = 0 AND parent_id != ? AND length(COALESCE(content, '')) > 40
+            ORDER BY COALESCE(updated_at, id) ASC LIMIT 5`,
+      params: [TYPES.NOTE, FLAGS.DEL, archiveId]
+    });
+    return res.rows || [];
   }
 
   if (action === 'get') {
@@ -286,6 +310,10 @@ async function dispatchAction(action, p) {
     return { status: 'ok', file: filename };
   }
 
+  if (action.startsWith('reminders_')) {
+    await ensureAuxTables();
+  }
+
   if (action === 'reminders_check') {
     const now = nowSec();
     const res = await window.Native.call('db.query', {
@@ -405,10 +433,7 @@ async function dispatchAction(action, p) {
     return { status: 'ok' };
   }
 
-  if (action === 'log') {
-    return { status: 'ok' };
-  }
-
+  if (action === 'log') return { status: 'ok' };
   throw new Error(`Unknown action: ${action}`);
 }
 
@@ -431,7 +456,6 @@ let saveTimeout;
 
 export const NotesApi = {
   items: [],
-
   getCurrentId: () => window.AppState.currentNoteId,
   setCurrentId: (id) => { window.AppState.currentNoteId = id; },
 
@@ -446,18 +470,9 @@ export const NotesApi = {
     return this.items;
   },
 
-  async getNote(id) {
-    return await dispatchAction('get', { id });
-  },
-
-  getCategoryName(id) {
-    return this.items.find((i) => i.id == id)?.title ?? '';
-  },
-
-  resetDraft() {
-    this.setCurrentId(DRAFT_ID);
-    this.updateStatus('saved');
-  },
+  async getNote(id) { return await dispatchAction('get', { id }); },
+  getCategoryName(id) { return this.items.find((i) => i.id == id)?.title ?? ''; },
+  resetDraft() { this.setCurrentId(DRAFT_ID); this.updateStatus('saved'); },
 
   async addSection() {
     const title = prompt('Название раздела:');

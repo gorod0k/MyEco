@@ -40,15 +40,9 @@ const FALLBACK = {
 let loaded = { ...FALLBACK };
 try {
   const appCfg = await window.Native.call('config.get');
-  const sPath = `${appCfg.pluginsPath}/notes/settings.json`;
-  const ex = await window.Native.call('fs.exists', { path: sPath });
-  if (ex.exists) {
-    const res = await window.Native.call('fs.readText', { path: sPath });
-    loaded = { ...FALLBACK, ...JSON.parse(res.text || '{}') };
-  }
-} catch (err) {
-  console.error('Notes config load error:', err);
-}
+  const res = await window.Native.call('fs.readText', { path: `${appCfg.pluginsPath}/notes/settings.json` });
+  loaded = { ...FALLBACK, ...JSON.parse(res.text || '{}') };
+} catch (_) {}
 
 export const NOTES_PATHS = {
   dbPath: loaded.dbPath,

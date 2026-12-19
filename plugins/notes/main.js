@@ -460,12 +460,11 @@ document.getElementById('in-note-search-close').addEventListener('click', () => 
 
 // --- МОДУЛЬ ПОВТОРЕНИЯ СТАРЫХ ЗАМЕТОК ---
 const DailyReview = {
-    render()
+    async render()
 	{
         const container = document.getElementById('daily-review-container');
         if (!container || AppState.mode !== 'dashboard') return;
 
-        // 1. Проверяем localStorage: если сегодня уже смотрели, ничего не выводим
         const today = new Date().toISOString().split('T')[0];
         if (localStorage.getItem('daily_review_seen') === today)
 		{
@@ -473,43 +472,33 @@ const DailyReview = {
             return;
         }
 
-        // 2. Ищем ID Архива (чтобы исключить его)
         const archiveCategory = NotesApi.items.find(i => i.type === TYPES.GROUP && i.title.trim().toUpperCase() === 'АРХИВ');
-        const archiveId = archiveCategory ? archiveCategory.id : null;
-        // 3. Отбираем заметки и сортируем от старых к новым
-        const notes = NotesApi.items
-            .filter(n => n.type === TYPES.NOTE && n.parent_id !== archiveId && n.content)
-            .sort((a, b) => {
-                const timeA = a.updated_at || a.id || 0;
-                const timeB = b.updated_at || b.id || 0;
-                return timeA - timeB; // По возрастанию (самые старые первые)
-            });
+        const archiveId = archiveCategory ? archiveCategory.id : 0;
+        let notes = [];
+        try {
+            notes = await apiFetch(`api.php?action=daily_review_pick&archive_id=${archiveId}`);
+        } catch (_) { return; }
 
-        // 4. Ищем первый попавшийся абзац подходящей длины
         let reviewData = null;
         for (const note of notes)
 		{
             const tmp = document.createElement('div');
             tmp.innerHTML = note.content;
-            
             const blocks = Array.from(tmp.querySelectorAll('div, p, li'))
                 .map(el => el.textContent.trim())
                 .filter(txt => txt.length >= CONFIG.REVIEW_MIN_LENGTH);
-
             if (blocks.length > 0)
 			{
                 const randomBlock = blocks[Math.floor(Math.random() * blocks.length)];
                 reviewData = { note, snippet: randomBlock };
-                break; // Нашли — останавливаем поиск
+                break;
             }
         }
 
-        if (!reviewData) return;
+        if (!reviewData || AppState.mode !== 'dashboard') return;
 
-        // 5. Отрисовываем карточку
         const catName = NotesApi.getCategoryName(reviewData.note.parent_id) || 'Без раздела';
-		// Обрезаем текст для превью (100 символов):
-        const displaySnippet = reviewData.snippet.length > 100 
+        const displaySnippet = reviewData.snippet.length > 100
             ? reviewData.snippet.substring(0, 100) + '...' : reviewData.snippet;
         container.innerHTML = `
             <details class="daily-review-details" open>
@@ -518,15 +507,10 @@ const DailyReview = {
             </details>
         `;
 
-        // 6. Обработка клика по абзацу
         container.querySelector('.daily-review-body').addEventListener('click', () => {
-            // Помечаем сегодняшний день как просмотренный
             localStorage.setItem('daily_review_seen', today);
-            container.innerHTML = ''; // Прячем карточку
-            // "Трогаем" заметку на сервере (сохраняем её же без изменений, 
-            // чтобы обновился updated_at и она ушла в конец очереди)
+            container.innerHTML = '';
             NotesApi.sync(reviewData.note.title, reviewData.note.content, true);
-            // Открываем заметку и активируем внутритекстовый поиск
             Actions.loadNote(reviewData.note.id, reviewData.snippet);
         });
     }
@@ -971,6 +955,16 @@ function renderImportPreview (files)
 }
 
 // Функция импорта файлов в БД - читает содержимое, распределяет по категориям и отправляет на сервер:
+async function ensureMarkedLoaded() {
+    if (window.marked) return;
+    await new Promise((resolve, reject) => {
+        const s = document.createElement('script');
+        s.src = './libs/marked.min.js';
+        s.onload = resolve;
+        s.onerror = () => reject(new Error('Не найден ./libs/marked.min.js'));
+        document.head.appendChild(s);
+    });
+}
 async function executeImport (files)
 {
     const btn = document.getElementById('btn-run-import');
@@ -999,6 +993,7 @@ async function executeImport (files)
         try {
             const content = await file.text(); // Читаем содержимое файла
 //	если для каких-то типов это не нужно - доб. здесь проверку:
+await ensureMarkedLoaded();
 const htmlToSave = mdToHtml(content); // превратили в HTML для БД
             // Разбираем путь (folder1/folder2/file.md)
             const pathParts = (file.fullPath || file.name).split('/');
@@ -1860,7 +1855,7 @@ const Actions = window.Actions;	// alias
 	await updateSidebar();	// загружаем список заметок в левую панель
 	
 	// Проверка напоминаний:
-	Reminders.checkAlerts();	// при загрузке страницы
+	// Reminders проверяется внутри showDashboard()
 	// Проверка при возвращении в приложение (разблокировка экрана / переключение вкладки)
 	document.addEventListener('visibilitychange', () => {
 		if (!document.hidden)

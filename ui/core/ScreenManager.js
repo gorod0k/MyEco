@@ -20,8 +20,15 @@ export class ScreenManager {
     });
   }
 
-  register({ id, title, icon, order = 50, kind = 'screen', url = '', mount, unmount }) {
-    this.screens.set(id, { id, title, icon, order, kind, url, mount, unmount });
+  register({ id, title, icon, order = 50, kind = 'screen', url = '', darkMode = false, mount, unmount }) {
+    this.screens.set(id, { id, title, icon, order, kind, url, darkMode, mount, unmount });
+  }
+
+  updateScreenOptions(id, patch) {
+    const scr = this.screens.get(id);
+    if (!scr) return;
+    Object.assign(scr, patch);
+    this.syncMenu();
   }
 
   registerMenuAction({ id, title, icon, order = 100, onClick }) {
@@ -36,9 +43,10 @@ export class ScreenManager {
         id: s.id,
         title: s.title,
         icon: s.icon || '',
-        kind: s.kind, // 'screen' | 'webview'
+        kind: s.kind,
         tabId: s.id,
-        url: s.url || ''
+        url: s.url || '',
+        darkMode: Boolean(s.darkMode)
       }));
 
     const actionList = Array.from(this.actions.values())
@@ -62,7 +70,12 @@ export class ScreenManager {
     if (!next) return;
 
     if (next.kind === 'webview') {
-      this.native.call('webview.open', { id: next.id, url: next.url });
+      this.native.call('webview.open', {
+        id: next.id,
+        url: next.url,
+        hidden: false,
+        darkMode: Boolean(next.darkMode)
+      });
       return;
     }
 

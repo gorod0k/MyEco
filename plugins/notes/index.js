@@ -4,6 +4,8 @@ export const NOTES_DEFAULTS = {
   dbPath: '/sdcard/MyEco/data/notes.sqlite',
   exportDir: '/sdcard/MyEco/data/export',
   backupDir: '/sdcard/MyEco/data/backups_inc',
+  DARK_MODE: false,
+  PRELOAD_NOTES: true,
   START_WITH_DASHBOARD: true,
   SAVE_DEBOUNCE_MS: 5000,
   SEARCH_LIMIT: 10,
@@ -41,6 +43,7 @@ export const NOTES_DEFAULTS = {
 
 export async function init(api) {
   let cfg = await api.settings.loadPluginConfig('notes', NOTES_DEFAULTS);
+  const notesUrl = 'https://app.local/plugins/notes/index.html';
 
   const dbEx = await api.native.call('fs.exists', { path: cfg.dbPath });
   if (!dbEx.exists) {
@@ -66,6 +69,14 @@ export async function init(api) {
         <div class="field-label">Лимит результатов поиска</div>
         <input class="input" id="notes-limit" type="number" value="${Number(cfg.SEARCH_LIMIT) || 10}">
         <label style="display:flex;align-items:center;gap:8px;font-size:13px;margin-top:4px">
+          <input type="checkbox" id="notes-dark" ${cfg.DARK_MODE ? 'checked' : ''}>
+          Темная тема WebView (нативная)
+        </label>
+        <label style="display:flex;align-items:center;gap:8px;font-size:13px">
+          <input type="checkbox" id="notes-preload" ${cfg.PRELOAD_NOTES !== false ? 'checked' : ''}>
+          Предзагружать вкладку Заметок в фоне
+        </label>
+        <label style="display:flex;align-items:center;gap:8px;font-size:13px">
           <input type="checkbox" id="notes-dash" ${cfg.START_WITH_DASHBOARD ? 'checked' : ''}>
           Открывать Дашборд при старте
         </label>
@@ -74,6 +85,7 @@ export async function init(api) {
 
       el.querySelector('#notes-save').onclick = async () => {
         const latest = await api.settings.loadPluginConfig('notes', NOTES_DEFAULTS);
+        const darkEnabled = el.querySelector('#notes-dark').checked;
         const next = {
           ...latest,
           dbPath: el.querySelector('#notes-db').value.trim(),
@@ -81,10 +93,14 @@ export async function init(api) {
           backupDir: el.querySelector('#notes-backup').value.trim().replace(/\/+$/, ''),
           SAVE_DEBOUNCE_MS: Math.max(500, Number(el.querySelector('#notes-debounce').value) || 5000),
           SEARCH_LIMIT: Math.max(1, Number(el.querySelector('#notes-limit').value) || 10),
+          DARK_MODE: darkEnabled,
+          PRELOAD_NOTES: el.querySelector('#notes-preload').checked,
           START_WITH_DASHBOARD: el.querySelector('#notes-dash').checked
         };
         await api.settings.savePluginConfig('notes', next);
         cfg = next;
+        api.screens.updateScreenOptions('notes', { darkMode: darkEnabled });
+        await api.native.call('webview.setDarkMode', { id: 'notes', enabled: darkEnabled });
         await api.native.call('system.toast', { text: 'Настройки Заметок сохранены' });
         await api.native.call('webview.reload', { id: 'notes' });
       };
@@ -97,8 +113,21 @@ export async function init(api) {
     icon: '📝',
     order: 40,
     kind: 'webview',
-    url: 'https://app.local/plugins/notes/index.html'
+    url: notesUrl,
+    darkMode: Boolean(cfg.DARK_MODE)
   });
+
+  // Фоновый предпрогрев вкладки Notes после старта основного интерфейса
+  if (dbEx.exists && cfg.PRELOAD_NOTES !== false) {
+    setTimeout(() => {
+      api.native.call('webview.open', {
+        id: 'notes',
+        url: notesUrl,
+        hidden: true,
+        darkMode: Boolean(cfg.DARK_MODE)
+      }).catch(() => {});
+    }, 900);
+  }
 }
 
 function esc(v) {

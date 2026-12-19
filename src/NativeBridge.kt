@@ -34,9 +34,11 @@ class NativeBridge(
         fun openNativePanel(tab: String)
         fun reloadTab(tabKey: String)
         fun reloadAll()
-        fun openWebViewTab(id: String, url: String)
+        fun openWebViewTab(id: String, url: String, hidden: Boolean, darkMode: Boolean)
         fun showWebViewTab(id: String)
         fun closeWebViewTab(id: String)
+        fun setWebViewDarkMode(id: String, enabled: Boolean)
+        fun applyFontZoom(zoom: Int)
         fun listWebViewTabs(): JSONObject
         fun setMenuItems(items: JSONArray, activeId: String)
         fun setActiveMenuId(activeId: String)
@@ -81,15 +83,18 @@ class NativeBridge(
                     params.has("extraJson") -> params.getString("extraJson")
                     else -> cur.extraJson
                 }
+                val newZoom = params.optInt("fontZoom", cur.fontZoom).coerceIn(50, 200)
                 configManager.save(
                     AppConfig(
                         uiPath = params.optString("uiPath", cur.uiPath),
                         pluginsPath = params.optString("pluginsPath", cur.pluginsPath),
                         entryFile = params.optString("entryFile", cur.entryFile),
+                        fontZoom = newZoom,
                         extraJson = extraStr,
                         isConfigured = true
                     )
                 )
+                webView.post { uiActions.applyFontZoom(newZoom) }
                 JSONObject().put("ok", true)
             }
             "config.openEditor" -> {
@@ -193,7 +198,9 @@ class NativeBridge(
             "webview.open" -> {
                 val targetId = params.getString("id")
                 val url = params.getString("url")
-                webView.post { uiActions.openWebViewTab(targetId, url) }
+                val hidden = params.optBoolean("hidden", false)
+                val darkMode = params.optBoolean("darkMode", false)
+                webView.post { uiActions.openWebViewTab(targetId, url, hidden, darkMode) }
                 JSONObject().put("ok", true)
             }
             "webview.show" -> {
@@ -211,8 +218,21 @@ class NativeBridge(
                 webView.post { uiActions.reloadTab(targetId) }
                 JSONObject().put("ok", true)
             }
+            "webview.setDarkMode" -> {
+                val targetId = params.optString("id", tabKey)
+                val enabled = params.getBoolean("enabled")
+                webView.post { uiActions.setWebViewDarkMode(targetId, enabled) }
+                JSONObject().put("ok", true)
+            }
             "webview.list" -> uiActions.listWebViewTabs()
 
+            "system.setFontZoom" -> {
+                val zoom = params.getInt("zoom").coerceIn(50, 200)
+                val cur = configManager.load()
+                configManager.save(cur.copy(fontZoom = zoom, isConfigured = true))
+                webView.post { uiActions.applyFontZoom(zoom) }
+                JSONObject().put("ok", true)
+            }
             "system.setMenuItems" -> {
                 val items = params.getJSONArray("items")
                 val activeId = params.optString("activeId", "")

@@ -15,7 +15,6 @@ export function createSettingsScreen(api) {
     header.textContent = 'Настройки';
     page.appendChild(header);
 
-    // Параграф: Ядро MyEco (только label + строка text edit, без Доп. конфиг)
     const coreSec = document.createElement('section');
     coreSec.className = 'settings-section';
     const cfg = await api.native.call('config.get');
@@ -27,15 +26,19 @@ export function createSettingsScreen(api) {
       <input class="input" id="cfg-plugins" value="${escAttr(cfg.pluginsPath)}">
       <div class="field-label">Стартовый файл UI</div>
       <input class="input" id="cfg-entry" value="${escAttr(cfg.entryFile || 'index.html')}">
+      <div class="field-label">Масштаб всех шрифтов (%)</div>
+      <input class="input" id="cfg-zoom" type="number" min="50" max="200" step="5" value="${Number(cfg.fontZoom) || 100}">
       <button class="btn primary btn-save-center" id="cfg-save">Сохранить и перезагрузить</button>
     `;
 
     coreSec.querySelector('#cfg-save').onclick = async () => {
       try {
+        const zoom = Math.min(200, Math.max(50, Number(coreSec.querySelector('#cfg-zoom').value) || 100));
         await api.native.call('config.save', {
           uiPath: coreSec.querySelector('#cfg-ui').value.trim(),
           pluginsPath: coreSec.querySelector('#cfg-plugins').value.trim(),
           entryFile: coreSec.querySelector('#cfg-entry').value.trim() || 'index.html',
+          fontZoom: zoom,
           extra: cfg.extra || {}
         });
         await api.native.call('system.toast', { text: 'Конфиг ядра сохранен' });
@@ -46,7 +49,6 @@ export function createSettingsScreen(api) {
     };
     page.appendChild(coreSec);
 
-    // Параграфы плагинов
     for (const sec of sections) {
       const box = document.createElement('section');
       box.className = 'settings-section';
