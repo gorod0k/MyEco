@@ -1,608 +1,345 @@
 :root { --sidebar-width: 300px; --accent: #007bff; }
+
 body {
-	font-family: sans-serif; margin: 0; touch-action: manipulation; background: #f4f4f9;
-	overscroll-behavior-x: none; /* Блокирует системный жест "Назад/Вперед" при свайпе */
+    font-family: sans-serif;
+    margin: 0;
+    touch-action: manipulation;
+    background: #f4f4f9;
+    overscroll-behavior-x: none;
 }
+
 .hidden { display: none !important; }
 
-/* from setMode - Управление видимостью элементов, в зависимости от режима: */
-body[data-mode="quotes"] #note-title,
-body[data-mode="quotes"] #md-toolbar,
-body[data-mode="quotes"] #save-status,
 body[data-mode="dashboard"] #note-title,
 body[data-mode="dashboard"] #md-toolbar,
 body[data-mode="dashboard"] #save-status,
 body[data-mode="import"] #md-toolbar,
-body[data-mode="import"] #save-status {
+body[data-mode="import"] #save-status,
+body[data-mode="reminders"] #md-toolbar,
+body[data-mode="reminders"] #note-title,
+body[data-mode="reminders"] #save-status {
     display: none !important;
 }
-/* Скрываем вкладку Оглавление во всех режимах, кроме Редактора */
-body:not([data-mode="editor"]) #btn-tab-toc { display: none !important; }
 
-/* ••••••••••••••••••••••••••••••••••••••••••••••••••••• */
+body:not([data-mode="editor"]) #btn-tab-toc,
+body:not([data-mode="editor"]) #note-char-count {
+    display: none !important;
+}
 
-/* Ховер-эффекты только для устройств с мышью */
 @media (hover: hover) {
     .nav-item:hover { background: #eee; }
     .btn:hover { transform: scale(1.05); }
+    #note-content > :is(div, p):hover { --a: .3; }
 }
 
-/* CSS — отключаем задержку клика, разрешаем скролл */
-.nav-item
-{
-    touch-action: manipulation; /* ✅ Ключевое свойство */
-    cursor: pointer;
-    /* user-select: none; /* Опционально: запрет выделения текста */
-}
-
-	/* Стили панелей */
+/* Боковые панели */
 dialog {
-	position: fixed;
-    top: 0; bottom: 0; height: 100svh;
-    max-height: 100svh;
-	display: block; border: none; width: var(--sidebar-width); max-width: 85vw;
-	margin: 0; padding: 0; background: white;
-	box-shadow: 0 0 15px rgba(0,0,0,0.2); transition: transform 0.3s ease; visibility: hidden; z-index: 9999;
-	overscroll-behavior: contain;
+    position: fixed;
+    top: 0; bottom: 0;
+    height: 100svh; max-height: 100svh;
+    display: block; border: none;
+    width: var(--sidebar-width); max-width: 85vw;
+    margin: 0; padding: 0; background: white;
+    box-shadow: 0 0 15px rgba(0,0,0,0.2);
+    transition: transform 0.3s ease;
+    visibility: hidden; z-index: 9999;
+    overscroll-behavior: contain;
 }
 dialog::backdrop { background: rgba(0, 0, 0, 0.5); overflow-y: auto; }
 dialog[open] { visibility: visible; transform: translateX(0) !important; }
+
 #left-sidebar { left: 0; transform: translateX(-100%); border-right: 1px solid #ddd; }
-#items-list	/* categories/notes in right panel */
-{
-    overflow-y: auto;
-    max-height: 95vh; /* Убедитесь, что список имеет лимит по высоте */
-    overscroll-behavior: contain;
-}
-/* элементы списка */
+#items-list { overflow-y: auto; max-height: 95vh; overscroll-behavior: contain; }
 .sidebar-inner { padding: 0; display: flex; flex-direction: column; gap: 0; }
 
-#right-sidebar
-{
-	right: 0; left: auto; transform: translateX(100%); border-left: 1px solid #ddd;
-	display: flex; flex-direction: column;
-	overflow: hidden; /* Ограничиваем панель, чтобы она не растягивалась */
+#right-sidebar {
+    right: 0; left: auto; transform: translateX(100%);
+    border-left: 1px solid #ddd;
+    display: flex; flex-direction: column; overflow: hidden;
 }
-/* убрать рамку фокуса (outline): */
-/* #right-sidebar:focus, #right-sidebar:focus-visible { outline: none; } */
 .right-sidebar-inner {
-	flex: 1;
-	overflow-y: auto;
-	padding-bottom: 15px;
-	min-height: 0; /* КЛЮЧЕВОЕ СВОЙСТВО: разрешает flex-ребенку иметь размер меньше контента и скроллить его */
-	touch-action: pan-y; /* Разрешает только вертикальный скролл, блокируя случайные боковые свайпы */
-	overscroll-behavior: contain; /* Не дает скроллу "пробивать" панель насквозь к фону */
+    flex: 1; overflow-y: auto; padding-bottom: 15px; min-height: 0;
+    touch-action: pan-y; overscroll-behavior: contain;
 }
 
-#toc-list { cursor: pointer; overscroll-behavior: contain; /* Блокирует передачу скролла фону */
-    /* overflow-y: auto; max-height: 95vh; */
-}
+#toc-list { cursor: pointer; overscroll-behavior: contain; }
 
-.nav-item { padding: 4px; border-radius: 0; cursor: pointer; border-bottom: 1px solid grey; display: flex; align-items: center;}
+.nav-item {
+    padding: 4px; border-radius: 0; cursor: pointer;
+    border-bottom: 1px solid grey;
+    display: flex; align-items: center;
+    touch-action: manipulation;
+}
 .nav-item.G { font-weight: bold; background: #eee; border-left: 8px solid var(--accent); }
+.nav-item.note { padding-left: 8px; background: transparent; font-weight: normal; }
 .btn-add-note { margin-left: auto; padding: 0; background: transparent; border-radius: 25%; border: 1px solid grey; }
-	/*	NEW	*/
 .category-block { margin: 0; border-radius: 0; overflow: hidden; }
 .category-children { padding-left: 0; display: block; }
 .group-title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.nav-item.note { padding-left: 8px; background: transparent; font-weight: normal; }
-/* Разделитель перед заметками без категории */
-.sidebar-divider { height: 1px; background: #ccc; margin: 12px 8px; opacity: 0.5; }
-/* Бейдж (n/q) */
-/* .group-badge { font-size: 0.75em; color: #666; background: rgba(0,0,0,0.05); padding: 2px 6px; border-radius: 10px; margin-right: 6px; } */
 .group-badge { font-size: 0.8em; color: #555; margin-left: 6px; letter-spacing: 0.5px; }
-/* Заметки без раздела */
-.nav-item.note.root { border-left: 3px solid #999; padding-left: 12px; }
 
-/* Вкладки в правой панели */
 .sidebar-tabs { flex-shrink: 0; display: flex; border-bottom: 1px solid #ccc; background: #f8f9fa; }
-.sidebar-tabs button { flex: 1; padding: 12px 10px; border: none; background: transparent; cursor: pointer; font-size: 1rem; color: #666; transition: all 0.2s; }
+.sidebar-tabs button {
+    flex: 1; padding: 12px 10px; border: none; background: transparent;
+    cursor: pointer; font-size: 1rem; color: #666; transition: all 0.2s;
+}
 .sidebar-tabs button.active { background: white; font-weight: bold; color: var(--accent); border-bottom: 2px solid var(--accent); }
 .tab-content { display: none; padding: 10px; }
 .tab-content.active { display: block; }
-/* Кнопка закрытия правой панели */
-#btn-close-right {
-    flex: 0 0 16px; /* Фиксированная ширина */
-    border-right: 1px solid #ccc;
-    color: coral;
-}
+#btn-close-right { flex: 0 0 16px; border-right: 1px solid #ccc; color: coral; }
 
 /* Поиск */
-.search-bar { display: flex; gap: 5px; margin-bottom: 15px; }
 .search-input-wrap { position: relative; flex: 1; display: flex; }
-#search-input
-{
-	flex: 1; padding: 8px; border: 1px solid #ccc; border-radius: 4px; font-size: 1rem; outline: none;
-	width: 100%; box-sizing: border-box; 
+#search-input {
+    flex: 1; padding: 8px; border: 1px solid #ccc; border-radius: 4px;
+    font-size: 1rem; outline: none; width: 100%; box-sizing: border-box;
 }
 #search-input:focus { border-color: var(--accent); }
 #search-clear-btn {
-	position: absolute; right: 4px; top: 50%; transform: translateY(-50%);
-	width: 24px; height: 24px; padding: 0; border: none; background: transparent;
-	color: #999; font-size: 1.1rem; line-height: 1; cursor: pointer; border-radius: 50%;
+    position: absolute; right: 4px; top: 50%; transform: translateY(-50%);
+    width: 24px; height: 24px; padding: 0; border: none; background: transparent;
+    color: #999; font-size: 1.1rem; line-height: 1; cursor: pointer; border-radius: 50%;
 }
-#search-action-btn { 
-	width: 50%; max-width: none;
-	margin-top: 10px; padding: 4px;
-	font-weight: bold; background: var(--accent); color: white; border-radius: 4px;
+#search-action-btn {
+    width: 50%; max-width: none; margin-top: 10px; padding: 4px;
+    font-weight: bold; background: var(--accent); color: white; border-radius: 4px;
 }
 .error { color: red; font-weight: bold; }
-/* Результаты поиска */
+
 #search-results { display: flex; flex-direction: column; gap: 0; }
 .search-item { padding: 0; background: white; border-bottom: 1px dashed black; cursor: pointer; }
 .search-item:hover { background: #f0f8ff; border-color: var(--accent); }
 .search-item-cat { display: inline; font-size: .8em; color: #888; text-transform: uppercase; margin-right: 4px; }
 .search-item-cat::after { content: " >"; }
-.search-item-title { display: inline; font-weight: bold; font-size: .8em; color: var(--accent);  }
+.search-item-title { display: inline; font-weight: bold; font-size: .8em; color: var(--accent); }
 .search-item-snippet { display: block; font-size: .8em; color: #555; line-height: 1.3; }
 .search-item mark { background: rgba(255, 235, 59, 0.6); padding: 0; border-radius: 2px; color: black; }
-/* ••••••••••••••••••••••••••••••••••••••••••••••••••••• */
 
-/* Диалог выбора категории */
+/* Выбор категории и фокус клавиатуры */
 #cat-picker-dialog { width: 90%; max-width: 320px; padding: 0; border-radius: 12px; border: none; box-shadow: 0 8px 30px rgba(0,0,0,0.3); }
 #cat-picker-dialog::backdrop { background: rgba(0,0,0,0.4); }
 .cat-option:hover { background: #f5f7fa; }
-
 .kb-focus {
-    position: relative !important;
-    z-index: 10 !important; /* Поднимает элемент над остальными */
-    /* Внутренняя рамка (рисуется поверх контента, не обрезается краями) */
+    position: relative !important; z-index: 10 !important;
     box-shadow: inset 0 0 0 1px #007bff !important;
     background-color: rgba(0, 123, 255, 0.15) !important;
 }
-        
+
 /* Редактор */
 main { padding: 0; display: flex; flex-direction: column; height: 100svh; }
-#note-title { font-size: 1.2rem; border: none; background: transparent; outline: none; width: 100%;
-    flex-grow: 1;	/* Поле ввода занимает всё оставшееся пространство */
-    min-width: 0;	/* Обязательно для flex-детей (инпутов), чтобы они не вылезали за экран */	}
+#note-title {
+    font-size: 1.2rem; border: none; background: transparent; outline: none;
+    width: 100%; flex-grow: 1; min-width: 0;
+}
 #note-content {
-	flex-grow: 1;
-	padding: 0 5px;
-	overflow-y: auto;
-	/*  white-space: pre-wrap; /* Сохраняет пробелы и переносы */
-	outline: none;
-	background: white;
-	line-height: 1.2;
-	touch-action: pan-y; /* Разрешает скролл, но запрещает зум */
-    -webkit-tap-highlight-color: transparent; /* Убирает синюю вспышку при тапе */
+    flex-grow: 1; padding: 0 5px; overflow-y: auto; outline: none;
+    background: white; line-height: 1.2;
+    touch-action: pan-y; -webkit-tap-highlight-color: transparent;
 }
-#note-content ul, #note-content ol {
-    padding-left: 0;
-    list-style-position: inside; /* Чтобы маркеры не уезжали за край экрана */
-}
-/* Первый div/p в li идёт в одну строку с маркером */
+#note-content ul, #note-content ol { padding-left: 0; list-style-position: inside; }
 #note-content li > :is(div, p):first-child { display: inline; }
-/* note-content pre, code */
 #note-content pre, #note-content code {
-    border: 1px solid #ccc;  /* 1px серая рамка */
-    background: #f8f9fa;     /* легкий фон для контраста (опционально) */
-    border-radius: 4px;      /* скругление углов */
-    padding: 4px;
-	white-space: pre-wrap; /* сохраняет пробелы и переносит длинные строки */
-    word-break: break-word; /* переносит длинные слова */
+    border: 1px solid #ccc; background: #f8f9fa; border-radius: 4px; padding: 4px;
+    white-space: pre-wrap; word-break: break-word;
 }
-#note-content pre
-{
-	padding: 4px; overflow-x: auto;	/* скролл для длинного кода */
-    margin: 0;
-    width: fit-content;	/* Авто-ширина по содержимому */
-    max-width: 100%;
+#note-content pre { overflow-x: auto; margin: 0; width: fit-content; max-width: 100%; }
+#note-content pre code { border: none; padding: 0; background: transparent; }
+#note-content h1, #note-content h2, #note-content h3 {
+    background: lightgrey; font-weight: bold; line-height: normal; font-size: 1.2em;
+    margin: 8px 0; padding: 8px; text-align: center; border-radius: 1em;
 }
-#note-content pre code {	/* убираем двойную рамку, если code внутри pre */
-    border: none; padding: 0; background: transparent; }
-/* Подсветка заголовков в редакторе */
-#note-content h1, #note-content h2, #note-content h3 { 
-    background: lightgrey; font-weight: bold; line-height: normal; font-size: 1.2em; margin: 8px 0; padding: 8px; text-align: center; border-radius: 1em; }
-/* Зебра фона блоков */
 #note-content :is(div, p):nth-child(even):not(
     :has(hr, h1, h2, h3, h4, h5, h6, pre, code, ul, ol, li, table, blockquote, img)
-)
-{ background-image: linear-gradient(to left, rgba(70, 130, 220, var(--a, .14)), transparent 70%); }
-/* { background-image: radial-gradient(rgba(0, 0, 0, .1) 1px, transparent 1px); background-size: 10px 10px; } */
-@media (hover: hover) { #note-content > :is(div, p):hover { --a: .3; } }
+) {
+    background-image: linear-gradient(to left, rgba(70, 130, 220, var(--a, .14)), transparent 70%);
+}
 
-/* ••••••••••••••••••••••••••••••••••••••••••••••••••••• */
 #note-char-count {
-    position: absolute;
-    top: 25px; right: 45px;
-    font-style: italic;
-    color: grey;
-    background: rgba(244, 244, 249, 0.9); /* Полупрозрачный фон под цвет body */
-    padding: 2px 8px;
-    border-radius: 4px;
-    pointer-events: none; /* Пропускает клики сквозь себя на текст заметки */
-    z-index: 101;
-    opacity: 1;
-    transition: opacity 0.5s ease;
+    position: absolute; top: 25px; right: 45px; font-style: italic; color: grey;
+    background: rgba(244, 244, 249, 0.9); padding: 2px 8px; border-radius: 4px;
+    pointer-events: none; z-index: 101; opacity: 1; transition: opacity 0.5s ease;
 }
 #note-char-count.hidden { opacity: 0; }
-/* Мгновенно скрываем плашку при выходе из режима заметки */
-body:not([data-mode="editor"]) #note-char-count { display: none !important; }
-/* ••••••••••••••••••••••••••••••••••••••••••••••••••••• */
-/* ---	Source Mode	--- */
+
+/* Source Mode */
 #note-source {
-    display: none;
-    flex-grow: 1;
-    padding: 15px;
-    width: 100%;
-    box-sizing: border-box;
-    border: none; outline: none;
-    resize: none; /* Запрещаем менять размер мышкой */
-    font-family: monospace; /* Моноширинный шрифт для кода */
-    font-size: 14px;
-    line-height: 1.4;
-    background: #f8f9fa; /* Слегка серый фон, чтобы визуально отличать от редактора */
-    color: #333;
-    white-space: pre-wrap; /* Перенос длинных строк кода */
-    overflow-y: auto;
+    display: none; flex-grow: 1; padding: 15px; width: 100%; box-sizing: border-box;
+    border: none; outline: none; resize: none; font-family: monospace; font-size: 14px;
+    line-height: 1.4; background: #f8f9fa; color: #333; white-space: pre-wrap; overflow-y: auto;
 }
-/* Переключение видимости в зависимости от режима */
 body[data-mode="source"] #note-content { display: none !important; }
 body[data-mode="source"] #note-source { display: block !important; }
-/* В режиме сырого кода блокируем все кнопки, кроме "Source", "Save" */
-body[data-mode="source"] #md-toolbar button:not([data-cmd="source"]):not([data-cmd="save"])
-{
-    opacity: 0.3;
-    pointer-events: none; /* Полностью отключает клики */
-    background: transparent;
+body[data-mode="source"] #md-toolbar button:not([data-cmd="source"]):not([data-cmd="save"]) {
+    opacity: 0.3; pointer-events: none; background: transparent;
 }
-/* Активная кнопка </> */
-.toolbar-right button[data-cmd="source"].active,
-.toolbar-bottom button[data-cmd="source"].active {
-    background: #4CAF50;
-    color: white;
-}
-/* ••••••••••••••••••••••••••••••••••••••••••••••••••••• */
 
 .title-container {
-    display: flex;
-    align-items: center;
-    margin: 0;
-	position: sticky; /* Липкое позиционирование */
-    top: 0;
-    z-index: 100;
-    background: lightgrey; /* чтобы не просвечивал контент под ним */
-	border-bottom: 1px solid grey;
+    display: flex; align-items: center; margin: 0;
+    position: sticky; top: 0; z-index: 100;
+    background: lightgrey; border-bottom: 1px solid grey;
+    padding-right: 26px;
 }
-
 #note-breadcrumb {
-	order: -1;           /* Визуально ставит крошки ПЕРЕД названием */
-    white-space: nowrap; /* Запрещает перенос крошек на новую строку */
-    flex-shrink: 0;      /* Не дает крошкам сжиматься */
-	font-size: 1.2rem; font-weight: bold;
-	color: black;
-	background: darkorange;
-	padding: 0 10px;	margin-left: 4px;
-	border-radius: 10px;
+    order: -1; white-space: nowrap; flex-shrink: 0;
+    font-size: 1.2rem; font-weight: bold; color: black;
+    background: darkorange; padding: 0 10px; margin-left: 4px; border-radius: 10px;
 }
 
-/* ••••••••••••••••••••••••••••••••••••••••••••••••••••• */
-/* индикатор сохранения */
 #save-status {
-    width: 1em; height: 1em;
-    margin-left: auto; margin-right: 1em;
-    border-radius: 50%;
-    cursor: pointer;
-    transition: all 0.3s ease;
-    flex-shrink: 0;
+    width: 1em; height: 1em; margin-left: auto; margin-right: 1em;
+    border-radius: 50%; cursor: pointer; transition: all 0.3s ease; flex-shrink: 0;
 }
-/* Состояние: Сохранено (Зеленый) */
-.status-saved {
-    background-color: #28a745;
-    box-shadow: 0 0 8px rgba(40, 167, 69, 0.4);
-}
-/* Состояние: Изменено (Бледно-красный) */
-.status-dirty {
-    background-color: #ffcccc;
-    border: 1px solid #dc3545;
-    box-shadow: none;
-}
+.status-saved { background-color: #28a745; box-shadow: 0 0 8px rgba(40, 167, 69, 0.4); }
+.status-dirty { background-color: #ffcccc; border: 1px solid #dc3545; box-shadow: none; }
 
-/* ••••••••••••••••••••••••••••••••••••••••••••••••••••• */
-/*	───	Edge Glow через overlay (работает везде) ─── */
+/* Edge Glow */
 body::before {
-    content: '';
-    position: fixed;
-    inset: 0;
-    pointer-events: none;
-    z-index: 99999;
-    opacity: 0;
+    content: ''; position: fixed; inset: 0; pointer-events: none; z-index: 99999; opacity: 0;
     box-shadow: inset 0 0 0 5px rgba(76, 175, 80, 0.8);
 }
 body.save-success::before { animation: edge-glow-overlay 1s ease-out forwards; }
 @keyframes edge-glow-overlay {
-    0%   { opacity: 0; }
-    20%  { opacity: 1; }
-    70%  { opacity: 1; }
-    100% { opacity: 0; }
+    0% { opacity: 0; } 20% { opacity: 1; } 70% { opacity: 1; } 100% { opacity: 0; }
 }
 body.save-error::before {
-    opacity: 1;
-    animation: pulse-overlay 1.5s ease-in-out infinite;
+    opacity: 1; animation: pulse-overlay 1.5s ease-in-out infinite;
     box-shadow: inset 0 0 0 4px rgba(244, 67, 54, 0.9);
 }
 @keyframes pulse-overlay {
     0%, 100% { box-shadow: inset 0 0 0 4px rgba(244, 67, 54, 0.9); }
-    50%      { box-shadow: inset 0 0 0 4px rgba(244, 67, 54, 0.4); }
+    50% { box-shadow: inset 0 0 0 4px rgba(244, 67, 54, 0.4); }
 }
 
-/* ••••••••••••••••••••••••••••••••••••••••••••••••••••• */
-/*		Оглавление		*/
+/* Оглавление и кнопки */
 .toc-item { display: block; margin: 0; padding: 4px 10px; color: var(--accent); text-decoration: none; border-bottom: 1px solid black; }
 .toc-h1 { font-weight: bold; }
 .toc-h2 { margin-left: 15px; font-size: 0.9em; }
 .toc-h3 { margin-left: 30px; font-size: 0.8em; color: #666; }
 
 .btn-group { display: flex; gap: 5px; margin-bottom: 0; }
-.btn { font-size: 1rem; max-width:3em; padding: 2px; background: transparent; color: white; border: 1px solid grey; border-radius: 4px; flex: 1; }
+.btn { font-size: 1rem; max-width: 3em; padding: 2px; background: transparent; color: white; border: 1px solid grey; border-radius: 4px; flex: 1; }
 
-/* ••••••••••••••••••••••••••••••••••••••••••••••••••••• */
-/*		ctx-menu	*/
-.ctx-menu {
-    display: none;
-    position: fixed;
-    right: 8px;
-    z-index: 1000;
-    background: lightgrey;
-    border: 1px solid grey;
-    border-radius: 8px;
-    overflow: hidden;
-}
-.ctx-menu-btn {
-    display: block;
-    width: 100%;
-    padding: 10px 16px;
-    text-align: left;
-    background: none;
-    border: none;
-    cursor: pointer;
-}
-.ctx-menu-btn.active {
-    background: #fff3cd; /* Светло-желтый фон */
-    color: #856404;
-    font-weight: bold;
-}
+/* Контекстное меню */
+.ctx-menu { display: none; position: fixed; right: 8px; z-index: 1000; background: lightgrey; border: 1px solid grey; border-radius: 8px; overflow: hidden; }
+.ctx-menu-btn { display: block; width: 100%; padding: 10px 16px; text-align: left; background: none; border: none; cursor: pointer; }
+.ctx-menu-btn.active { background: #fff3cd; color: #856404; font-weight: bold; }
 
-/* •••••••••••••••••••••••••••••••••••••••••••••••••••••••• */
-/*				NEW MD TOOLBAR (Вертикальная справа)		*/
-.toolbar-right
-{
-    position: fixed;
-    top: 0; right: 0;
-    width: 32px;         /* Ширина панели */
-    height: 100svh;      /* На всю высоту экрана */
-    background: #f1f1f1;
-    border-left: 1px solid #ccc; /* Отделяем линией от редактора */
-    display: flex;
-    flex-direction: column; /* Кнопки идут сверху вниз */
-    align-items: center;
-    gap: 0;
-    z-index: 1000;
-    box-sizing: border-box;
-    overflow-y: auto;    /* Вертикальный скролл, если кнопок много */
-    overflow-x: hidden;
-    scrollbar-width: none; /* Для Firefox */
+/* Правый тулбар (с отступом под кнопку ⚙) */
+.toolbar-right {
+    position: fixed; top: 0; right: 0; width: 32px; height: 100svh;
+    background: #f1f1f1; border-left: 1px solid #ccc;
+    display: flex; flex-direction: column; align-items: center; gap: 0; z-index: 1000;
+    box-sizing: border-box; overflow-y: auto; overflow-x: hidden; scrollbar-width: none;
+    padding-top: 48px !important;
 }
-.toolbar-divider {
-    width: 90%;          /* Делитель теперь горизонтальный */
-    height: 2px;
-    background: darkgrey;
-    margin: 2px 0;
-    flex-shrink: 0;
-}
+.toolbar-divider { width: 90%; height: 2px; background: darkgrey; margin: 2px 0; flex-shrink: 0; }
 .toolbar-right button {
-    width: 32px; height: 32px;
-    min-height: 32px;    /* Чтобы кнопки не сплющивались */
-    padding: 0;
-    border: none;
-    background: white;
-    font-size: 16px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    flex-shrink: 0;
+    width: 32px; height: 32px; min-height: 32px; padding: 0; border: none; background: white;
+    font-size: 16px; display: flex; align-items: center; justify-content: center; flex-shrink: 0;
 }
-.toolbar-right button svg
-{
-	width: 24px; height: 24px;
-	fill: none;            /* Прозрачный фон иконки */
-	stroke: currentColor;  /* Цвет берется от кнопки (color) */
-    stroke-width: 2;       /* Толщина линий */
-    stroke-linecap: round; /* Закругленные концы */
-    stroke-linejoin: round;/* Закругленные углы */
-	pointer-events: none;  /* Защита от перехвата кликов */
+.toolbar-right button svg {
+    width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 2;
+    stroke-linecap: round; stroke-linejoin: round; pointer-events: none;
 }
 .toolbar-right button:active { background: #ddd; }
+.toolbar-right button[data-cmd="select"].active { background: #2196F3; color: #fff; }
+.toolbar-right button[data-cmd="source"].active,
+button[data-cmd="source"] { color: #28a745; }
+button[data-cmd="undo"] { color: #dc3545; }
+button[data-cmd="redo"] { color: #007bff; }
+body.editor-active main { padding-bottom: 0; padding-right: 32px; }
 
-/* select режим (остается без изменений) */
-.toolbar-right button[data-cmd="select"].active {
-    background: #2196F3;
-    color: #fff;
-}
-
-/* Чтобы контент и заголовок не уходили под панель */
-body.editor-active main { 
-    padding-bottom: 0;        /* Убираем нижний отступ, который был раньше */
-    padding-right: 32px;      /* Сдвигаем редактор на ширину панели */
-}
-
-/* •••••••••••••••••••••••••••••••••••••••••••••••••••••••• */
-/* select режим */
-.toolbar-bottom button[data-cmd="select"].active {
-    background: #2196F3; /* или ваш акцентный цвет */
-    color: #fff;
-}
+/* Select Mode */
 .line-select-mode {
-    user-select: none !important;
-    -webkit-user-select: none !important;
-    cursor: pointer;
-	/* Толстая синяя пунктирная рамка при включении режима выделения */
-	outline: 4px dashed #007bff !important;
-    outline-offset: -4px; /* Вдавливаем рамку внутрь, чтобы не ломался скролл */
-    border-radius: 4px;
-    transition: outline 0.2s ease;
+    user-select: none !important; -webkit-user-select: none !important; cursor: pointer;
+    outline: 4px dashed #007bff !important; outline-offset: -4px; border-radius: 4px; transition: outline 0.2s ease;
 }
-/* Визуализация выделенных строк */
 .line-selected { background: rgba(33, 150, 243, 0.3); }
-/* кнопки, доступные в режиме выделения: */
 #md-toolbar.select-mode-active button:not(
     [data-cmd="copy"],[data-cmd="cut"],
-    [data-cmd="undo"],[data-cmd="redo"], 
+    [data-cmd="undo"],[data-cmd="redo"],
     [data-cmd="clear"],[data-cmd="code"],
-	[data-cmd="select"]
-) {
-    opacity: 0.3;
-    pointer-events: none; /* Полностью отключает клики по этим кнопкам */
-    background: transparent;
-}
+    [data-cmd="select"]
+) { opacity: 0.3; pointer-events: none; background: transparent; }
 
-/* ••••••••••••••••••••••••••••••••••••••••••••••••••••• */
-/* --- DRAG & DROP В ЛЕВОЙ ПАНЕЛИ --- */
-/* Псевдоэлемент, который перекрывает панель при перетаскивании */
+/* Drag & Drop */
 #left-sidebar.drag-active::after {
-    content: 'Отпустите файлы для импорта';
-    position: absolute;
-    inset: 0;
-    background: rgba(0, 123, 255, 0.9);
-    color: white;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    font-size: 1.2rem;
-    font-weight: bold;
-    z-index: 100;
+    content: 'Отпустите файлы для импорта'; position: absolute; inset: 0;
+    background: rgba(0, 123, 255, 0.9); color: white; display: flex;
+    align-items: center; justify-content: center; font-size: 1.2rem; font-weight: bold; z-index: 100;
 }
-/* Отключаем события мыши для всех внутренностей, чтобы dragleave не срабатывал ложно */
 #left-sidebar.drag-active > * { pointer-events: none; }
-/* Стили превью импорта */
 .import-file-list { padding: 10px; font-family: monospace; font-size: 14px; }
 .import-file-item { padding: 6px 0; border-bottom: 1px dashed #ccc; }
 
-/* •••••••••••••• DASHBOARD (Избранное / Последние) •••••••••••••• */
-.dashboard-container
-{
-	margin-top: 10px;
-	column-count: 2;	/* Жестко задаем 2 независимые колонки */
-    column-gap: 4px;
-}
-.dashboard-col {
-	break-inside: avoid; /* Запрещаем разрывать блок (чтобы заголовок не остался в одной колонке, а список в другой) */
-	margin-bottom: 10px; /* Отступ снизу для следующего блока в этом же столбце */
-	border: 1px solid black; border-radius: 1em; overflow: hidden; }
+/* Дашборд */
+.dashboard-container { margin-top: 10px; column-count: 2; column-gap: 4px; }
+.dashboard-col { break-inside: avoid; margin-bottom: 10px; border: 1px solid black; border-radius: 1em; overflow: hidden; }
 .dashboard-col p { color: #333; padding: 10px; text-align: center; }
-.dashboard-col h3 { margin-top: 0 !important; border-bottom: 1px solid black;  }
-.dash-item {
-    padding: 4px;
-    border-bottom: 1px dashed black; cursor: pointer;
-	font-weight: bold; color: var(--accent);
-}
+.dashboard-col h3 { margin-top: 0 !important; border-bottom: 1px solid black; }
+.dash-item { padding: 4px; border-bottom: 1px dashed black; cursor: pointer; font-weight: bold; color: var(--accent); }
 .dash-item:hover { background: #f0f8ff; }
 .cat-prefix { color: #888; border: 1px solid #ccc; border-radius: 10px; margin: 0 4px; }
-/* ••••••••••••••••••••••••••••••••••••••••••••••••••••• */
 
-/* Подсветка хэштегов/URL через Custom Highlight API ; скругление и курсив недоступны */
+/* Подсветка */
 ::highlight(hashtag) { color: #0056b3; background-color: rgba(0, 123, 255, 0.3); }
 ::highlight(url) { color: #1a73e8; text-decoration: underline; }
-/* Подсветка маркерных строк */
-::highlight(line-orange) { background-color: rgba(255, 152, 0, 0.3); /* ! */ }
-::highlight(line-purple) { background-color: rgba(156, 39, 176, 0.3); } /* ~ ~~ */
-::highlight(line-green) { background-color: rgba(76, 175, 80, 0.3); } /* + или (+) */
-::highlight(line-gray) { background-color: rgba(158, 158, 158, 0.3); } /* ? */
-::highlight(line-red) { background-color: rgba(244, 67, 54, 0.3); } /* (-) */
-::highlight(line-blue) { background-color: rgba(0, 0, 255, 0.3); } /* > */
-/* комментарии - Серый текст, курсив */
+::highlight(line-orange) { background-color: rgba(255, 152, 0, 0.3); }
+::highlight(line-purple) { background-color: rgba(156, 39, 176, 0.3); }
+::highlight(line-green) { background-color: rgba(76, 175, 80, 0.3); }
+::highlight(line-gray) { background-color: rgba(158, 158, 158, 0.3); }
+::highlight(line-red) { background-color: rgba(244, 67, 54, 0.3); }
+::highlight(line-blue) { background-color: rgba(0, 0, 255, 0.3); }
 ::highlight(comment) { color: #9e9e9e; font-style: italic; }
 
-/* ••••••••••••••••••••••••••••••••••••••••••••••••••••• */
-/* --- Внутритекстовый поиск --- */
+/* Внутритекстовый поиск */
 #in-note-search-bar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    background: lightblue;
-    border-bottom: 1px solid #ccc;
-    padding: 0 10px;
-    flex-shrink: 0; /* Чтобы панель не сжималась */
+    display: flex; align-items: center; justify-content: space-between;
+    background: lightblue; border-bottom: 1px solid #ccc; padding: 0 10px; flex-shrink: 0;
 }
-#in-note-search-bar.hidden { display: none !important; }
 .in-note-search-controls { display: flex; align-items: center; gap: 5px; }
-.in-note-search-controls button {
-    font-size: 1.2em; border: none; cursor: pointer; color: #856404; padding: 0 4px; border-radius: 10px;
-}
+.in-note-search-controls button { font-size: 1.2em; border: none; cursor: pointer; color: #856404; padding: 0 4px; border-radius: 10px; }
 .in-note-search-controls button:hover { background: rgba(0,0,0,0.1); }
 #in-note-search-counter { margin-right: 10px; font-variant-numeric: tabular-nums; font-weight: bold; }
-/* Слои подсветки для поиска */
-::highlight(search-match) { background-color: rgba(255, 235, 59, 0.5); } /* Все совпадения (бледно-желтый) */
-::highlight(search-active) { background-color: #ff9800; color: white; } /* Активное (оранжевый) */
+::highlight(search-match) { background-color: rgba(255, 235, 59, 0.5); }
+::highlight(search-active) { background-color: #ff9800; color: white; }
 
-/* ••••••••••••••••••••••••••••••••••••••••••••••••••••• */
-/*					REMINDERS							*/
-/* Скрываем тулбары в режиме напоминаний */
-body[data-mode="reminders"] #md-toolbar,
-body[data-mode="reminders"] #note-title,
-body[data-mode="reminders"] #save-status { display: none !important; }
-/* === ОСНОВНОЕ ОКНО НАПОМИНАНИЙ === */
+/* Напоминания */
 .reminders-container { max-width: 600px; margin: 0 auto; padding: 10px 0; }
-/* Выпадающая форма (details) */
 #rem-create-details { background: lightblue; border: 1px solid #ccc; border-radius: 8px; margin-bottom: 20px; box-shadow: 0 2px 5px rgba(0,0,0,0.05); }
-#rem-create-details summary { 
-    padding: 12px; font-weight: bold; color: white; background: var(--accent); 
-    border-radius: 6px; cursor: pointer; list-style: none; text-align: center; 
+#rem-create-details summary {
+    padding: 12px; font-weight: bold; color: white; background: var(--accent);
+    border-radius: 6px; cursor: pointer; list-style: none; text-align: center;
 }
 #rem-create-details summary::-webkit-details-marker { display: none; }
 #rem-create-details[open] summary { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
 #reminders-form { display: flex; flex-direction: column; gap: 10px; padding: 15px; }
-#reminders-form input, #reminders-form select { 
-    padding: 10px; border: 1px solid #ccc; border-radius: 6px; font-size: 1rem; width: 100%; box-sizing: border-box; 
-}
-/* Карточка активного напоминания */
+#reminders-form input, #reminders-form select { padding: 10px; border: 1px solid #ccc; border-radius: 6px; font-size: 1rem; width: 100%; box-sizing: border-box; }
 .reminder-item { background: white; border: 1px solid #ddd; border-radius: 8px; padding: 15px; margin-bottom: 10px; }
 .reminder-title { font-weight: bold; font-size: 1.1em; margin-bottom: 5px; color: #333; }
 .reminder-meta { font-style: italic; color: #666; font-size: 0.9em; margin-bottom: 10px; }
 .reminder-del-btn { padding: 4px 10px; font-size: 0.85em; cursor: pointer; color: #dc3545; border: 1px solid #dc3545; background: transparent; border-radius: 4px; }
 .reminder-del-btn:hover { background: #dc3545; color: white; }
-/* --- Алерты на Дашборде --- */
 #dashboard-alerts-container { margin-bottom: 15px; }
 .dash-alert-card { background: #fff5f5; border-left: 4px solid #dc3545; padding: 12px; margin-bottom: 8px; border-radius: 4px; box-shadow: 0 1px 3px rgba(0,0,0,0.1); }
 .dash-alert-actions { display: flex; gap: 8px; margin-top: 8px; }
 .dash-alert-actions button { padding: 6px 12px; font-size: 0.9em; cursor: pointer; border: 1px solid #ccc; background: white; border-radius: 4px; }
 .dash-alert-actions button[data-do="done"] { background: #e6f4ea; border-color: #28a745; color: #155724; font-weight: bold; }
-/* завершенные напоминания */
 .reminder-item.completed { opacity: 0.6; background: #f9f9f9; }
 .reminder-item.completed .reminder-title { text-decoration: line-through; color: #888; }
-/* Кнопка редактирования */
-.reminder-edit-btn { 
-    padding: 4px 10px; font-size: 0.85em; cursor: pointer; color: #007bff; 
-    border: 1px solid #007bff; background: transparent; border-radius: 4px; margin-left: 5px; 
+.reminder-edit-btn {
+    padding: 4px 10px; font-size: 0.85em; cursor: pointer; color: #007bff;
+    border: 1px solid #007bff; background: transparent; border-radius: 4px; margin-left: 5px;
 }
 .reminder-edit-btn:hover { background: #007bff; color: white; }
 #reminders-form .btn { max-width: 25%; }
-#rem-btn-dashboard {
-  position: fixed;
-  top: 0; right: 16px;
-  z-index: 9999;
-}
-/* ••••••••••••••••••••••••••••••••••••••••••••••••••••• */
-/* --- Карточка "Случайная заметка" в Дашборде --- */
-.daily-review-details {
-    background: #fdfbf7; border: 1px solid #e2d9c3; border-radius: 8px; margin-bottom: 15px;
-    box-shadow: 0 2px 4px rgba(0,0,0,0.02);
-}
-.daily-review-details summary {
-    padding: 10px 15px; font-weight: bold; color: #856404; background: #fff3cd; 
-    border-radius: 8px; cursor: pointer; list-style: none;
-}
+#rem-btn-dashboard { position: fixed; top: 8px !important; right: 56px !important; z-index: 9999; }
+
+/* Случайная заметка */
+.daily-review-details { background: #fdfbf7; border: 1px solid #e2d9c3; border-radius: 8px; margin-bottom: 15px; box-shadow: 0 2px 4px rgba(0,0,0,0.02); }
+.daily-review-details summary { padding: 10px 15px; font-weight: bold; color: #856404; background: #fff3cd; border-radius: 8px; cursor: pointer; list-style: none; }
 .daily-review-details summary::-webkit-details-marker { display: none; }
-.daily-review-details[open] summary {
-    border-bottom-left-radius: 0; border-bottom-right-radius: 0; border-bottom: 1px solid #e2d9c3;
-}
-.daily-review-body {
-    padding: 15px; cursor: pointer; font-style: italic; color: #555; line-height: 1.5;
-}
+.daily-review-details[open] summary { border-bottom-left-radius: 0; border-bottom-right-radius: 0; border-bottom: 1px solid #e2d9c3; }
+.daily-review-body { padding: 15px; cursor: pointer; font-style: italic; color: #555; line-height: 1.5; }
 .daily-review-body:hover { background: rgba(0,0,0,0.02); }
 .daily-review-body::before, .daily-review-body::after { content: '"'; color: #ccc; font-size: 1.2em; font-weight: bold; }
-/* MyEco адаптация под плавающую кнопку ⚙ */
-.toolbar-right { padding-top: 48px !important; }
-.title-container { padding-right: 26px; }
-#rem-btn-dashboard { top: 8px !important; right: 56px !important; }
