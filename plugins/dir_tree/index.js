@@ -1,0 +1,281 @@
+export const order = 5;
+
+function ensureCss() {
+  const id = 'myeco-dirtree-css';
+  if (document.getElementById(id)) return;
+  const link = document.createElement('link');
+  link.id = id;
+  link.rel = 'stylesheet';
+  link.href = 'https://app.local/plugins/dir_tree/dir_tree.css';
+  document.head.appendChild(link);
+}
+
+export async function init(api) {
+  ensureCss();
+  const cachePath = `${api.config.pluginsPath}/dir_tree/cache.json`;
+  const memCache = new Map();
+
+  async function readCacheFile() {
+    try {
+      const ex = await api.native.call('fs.exists', { path: cachePath });
+      if (ex.exists) {
+        const res = await api.native.call('fs.readText', { path: cachePath });
+        return JSON.parse(res.text || '{}');
+      }
+    } catch (_) {}
+    return {};
+  }
+
+  async function writeCacheFile(obj) {
+    try {
+      await api.native.call('fs.writeText', { path: cachePath, text: JSON.stringify(obj) });
+    } catch (_) {}
+  }
+
+  function buildTreeFromList(rootPath, dirItems) {
+    const cleanRoot = rootPath.replace(/\/+$/, '');
+    const rootNode = { name: '', relPath: '', path: cleanRoot, children: [] };
+    const byRel = new Map([['', rootNode]]);
+
+    const sorted = [...dirItems]
+      .filter((d) => {
+        const rel = d.path.slice(cleanRoot.length).replace(/^\/+/, '');
+        if (!rel) return false;
+        return !rel.split('/').some((seg) => seg.startsWith('.') || seg.endsWith('_files'));
+      })
+      .sort((a, b) => a.path.localeCompare(b.path));
+
+    for (const d of sorted) {
+      const rel = d.path.slice(cleanRoot.length).replace(/^\/+/, '');
+      const parts = rel.split('/');
+      let acc = '';
+      for (let i = 0; i < parts.length; i++) {
+        const part = parts[i];
+        const parentRel = acc;
+        acc = acc ? `${acc}/${part}` : part;
+        if (!byRel.has(acc)) {
+          const node = {
+            name: part,
+            relPath: acc,
+            path: `${cleanRoot}/${acc}`,
+            children: []
+          };
+          byRel.set(acc, node);
+          byRel.get(parentRel).children.push(node);
+        }
+      }
+    }
+
+    const collator = new Intl.Collator('ru', { numeric: true, sensitivity: 'base' });
+    const sortRec = (node) => {
+      node.children.sort((a, b) => collator.compare(a.name, b.name));
+      node.children.forEach(sortRec);
+    };
+    sortRec(rootNode);
+    return rootNode;
+  }
+
+  async function loadTree(rootPath, forceRefresh = false) {
+    const cleanRoot = rootPath.replace(/\/+$/, '');
+    if (!forceRefresh && memCache.has(cleanRoot)) {
+      return memCache.get(cleanRoot);
+    }
+
+    if (!forceRefresh) {
+      const all = await readCacheFile();
+      if (all[cleanRoot]) {
+        memCache.set(cleanRoot, all[cleanRoot]);
+        return all[cleanRoot];
+      }
+    }
+
+    const res = await api.native.call('fs.walk', {
+      path: cleanRoot,
+      onlyDirs: true,
+      includeDirs: true,
+      includeHidden: false,
+      maxDepth: 12,
+      maxItems: 20000
+    });
+    const tree = buildTreeFromList(cleanRoot, res.items || []);
+    memCache.set(cleanRoot, tree);
+
+    const all = await readCacheFile();
+    all[cleanRoot] = tree;
+    await writeCacheFile(all);
+    return tree;
+  }
+
+  async function addPathToCache(rootPath, relPath) {
+    const cleanRoot = rootPath.replace(/\/+$/, '');
+    const cleanRel = relPath.replace(/^\/+|\/+$/g, '');
+    if (!cleanRel) return;
+    const tree = await loadTree(cleanRoot, false);
+    let cur = tree;
+    let acc = '';
+    const collator = new Intl.Collator('ru', { numeric: true, sensitivity: 'base' });
+    for (const part of cleanRel.split('/')) {
+      acc = acc ? `${acc}/${part}` : part;
+      let child = cur.children.find((c) => c.name === part);
+      if (!child) {
+        child = { name: part, relPath: acc, path: `${cleanRoot}/${acc}`, children: [] };
+        cur.children.push(child);
+        cur.children.sort((a, b) => collator.compare(a.name, b.name));
+      }
+      cur = child;
+    }
+    memCache.set(cleanRoot, tree);
+    const all = await readCacheFile();
+    all[cleanRoot] = tree;
+    await writeCacheFile(all);
+  }
+
+  function createWidget({ rootPath, initialPath = '', onPathChange }) {
+    const wrap = document.createElement('div');
+    wrap.className = 'dt-wrap';
+
+    const treeBox = document.createElement('div');
+    treeBox.className = 'dt-tree-box';
+    treeBox.innerHTML = '<div style="color:var(--muted);font-size:12px;padding:6px">Загрузка дерева папок...</div>';
+
+    const inputRow = document.createElement('div');
+    inputRow.className = 'dt-input-row';
+
+    const pathInput = document.createElement('input');
+    pathInput.className = 'input';
+    pathInput.placeholder = 'Путь в архиве (>2 симв. для фильтра)...';
+    pathInput.value = initialPath;
+
+    const refreshBtn = document.createElement('button');
+    refreshBtn.className = 'btn sm icon-btn';
+    refreshBtn.title = 'Обновить дерево папок';
+    refreshBtn.textContent = '↻';
+
+    inputRow.append(pathInput, refreshBtn);
+    wrap.append(treeBox, inputRow);
+
+    let rootTree = null;
+    const expanded = new Set();
+
+    function filterTree(node, queryLower) {
+      if (!queryLower) return { node, forceOpen: false };
+      const selfMatch = node.relPath.toLowerCase().includes(queryLower);
+      const matchedChildren = [];
+      for (const ch of node.children) {
+        const res = filterTree(ch, queryLower);
+        if (res) matchedChildren.push(res);
+      }
+      if (selfMatch || matchedChildren.length > 0) {
+        return {
+          node: { ...node, children: matchedChildren.map((x) => x.node) },
+          forceOpen: matchedChildren.length > 0
+        };
+      }
+      return null;
+    }
+
+    function renderNodes(nodes, parentEl, queryLower) {
+      const selectedPath = pathInput.value.trim().replace(/^\/+|\/+$/g, '');
+      nodes.forEach((n) => {
+        let displayNode = n;
+        let forceOpen = false;
+        if (queryLower) {
+          const filtered = filterTree(n, queryLower);
+          if (!filtered) return;
+          displayNode = filtered.node;
+          forceOpen = filtered.forceOpen;
+        }
+
+        const hasChildren = displayNode.children && displayNode.children.length > 0;
+        const isOpen = forceOpen || expanded.has(displayNode.relPath);
+
+        const nodeEl = document.createElement('div');
+        nodeEl.className = 'dt-node';
+
+        const row = document.createElement('div');
+        row.className = 'dt-row' + (displayNode.relPath === selectedPath ? ' selected' : '');
+
+        const toggle = document.createElement('span');
+        toggle.className = 'dt-toggle' + (hasChildren ? '' : ' leaf');
+        toggle.textContent = hasChildren ? (isOpen ? '−' : '+') : '·';
+        if (hasChildren) {
+          toggle.onclick = (e) => {
+            e.stopPropagation();
+            if (expanded.has(displayNode.relPath)) expanded.delete(displayNode.relPath);
+            else expanded.add(displayNode.relPath);
+            renderTree();
+          };
+        }
+
+        const label = document.createElement('span');
+        label.className = 'dt-label';
+        label.textContent = displayNode.name;
+
+        row.append(toggle, label);
+        row.onclick = () => {
+          pathInput.value = displayNode.relPath;
+          onPathChange?.(displayNode.relPath);
+          renderTree();
+        };
+
+        nodeEl.appendChild(row);
+
+        if (hasChildren && isOpen) {
+          const childrenEl = document.createElement('div');
+          childrenEl.className = 'dt-children';
+          renderNodes(displayNode.children, childrenEl, '');
+          nodeEl.appendChild(childrenEl);
+        }
+
+        parentEl.appendChild(nodeEl);
+      });
+    }
+
+    function renderTree() {
+      treeBox.innerHTML = '';
+      if (!rootTree) return;
+      const raw = pathInput.value.trim();
+      const queryLower = raw.length > 2 ? raw.toLowerCase() : '';
+      renderNodes(rootTree.children, treeBox, queryLower);
+      if (treeBox.childNodes.length === 0) {
+        treeBox.innerHTML = '<div style="color:var(--muted);font-size:12px;padding:6px">Совпадений нет (будет создана новая папка при подтверждении)</div>';
+      }
+    }
+
+    pathInput.addEventListener('input', () => {
+      onPathChange?.(pathInput.value.trim().replace(/^\/+|\/+$/g, ''));
+      renderTree();
+    });
+
+    refreshBtn.onclick = async () => {
+      treeBox.innerHTML = '<div style="color:var(--muted);font-size:12px;padding:6px">Сканирование...</div>';
+      try {
+        rootTree = await loadTree(rootPath, true);
+        renderTree();
+      } catch (err) {
+        treeBox.innerHTML = `<div style="color:#ff7b72;font-size:12px;padding:6px">Ошибка: ${err.message}</div>`;
+      }
+    };
+
+    loadTree(rootPath, false)
+      .then((t) => {
+        rootTree = t;
+        renderTree();
+      })
+      .catch((err) => {
+        treeBox.innerHTML = `<div style="color:#ff7b72;font-size:12px;padding:6px">Ошибка: ${err.message}</div>`;
+      });
+
+    return {
+      el: wrap,
+      getPath: () => pathInput.value.trim().replace(/^\/+|\/+$/g, ''),
+      setPath: (p) => {
+        pathInput.value = p;
+        onPathChange?.(p);
+        renderTree();
+      }
+    };
+  }
+
+  api.dirTree = { loadTree, addPathToCache, createWidget };
+}

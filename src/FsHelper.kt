@@ -146,6 +146,7 @@ class FsHelper(private val context: Context) {
         val maxItems = params.optInt("maxItems", 5000)
         val includeHidden = params.optBoolean("includeHidden", false)
         val includeDirs = params.optBoolean("includeDirs", false)
+        val onlyDirs = params.optBoolean("onlyDirs", false)
         val extsArr = params.optJSONArray("exts")
         val extSet = if (extsArr != null && extsArr.length() > 0) {
             (0 until extsArr.length()).map { extsArr.getString(it).lowercase(Locale.US) }.toSet()
@@ -164,9 +165,9 @@ class FsHelper(private val context: Context) {
                 }
                 if (!includeHidden && f.name.startsWith(".")) continue
                 if (f.isDirectory) {
-                    if (includeDirs) result.put(fileToJson(f))
+                    if (includeDirs || onlyDirs) result.put(fileToJson(f))
                     visit(f, depth + 1)
-                } else {
+                } else if (!onlyDirs) {
                     if (extSet == null || extSet.contains(f.extension.lowercase(Locale.US))) {
                         result.put(fileToJson(f))
                     }

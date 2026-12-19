@@ -310,6 +310,11 @@ class NativeBridge(
             put("exposureTime", exif.getAttribute(ExifInterface.TAG_EXPOSURE_TIME) ?: "")
             put("iso", exif.getAttribute(ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY) ?: "")
             put("focalLength", exif.getAttribute(ExifInterface.TAG_FOCAL_LENGTH) ?: "")
+            val latLong = exif.latLong
+            if (latLong != null && (latLong[0] != 0.0 || latLong[1] != 0.0)) {
+                put("gpsLat", latLong[0])
+                put("gpsLon", latLong[1])
+            }
         }
     }
 

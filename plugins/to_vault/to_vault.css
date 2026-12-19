@@ -1,0 +1,126 @@
+.tv-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 800;
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+}
+
+.tv-header {
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  padding: 10px 54px 10px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.tv-title {
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.tv-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 10px 10px 76px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.tv-block {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tv-block-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.tv-dups {
+  background: rgba(239, 68, 68, 0.08);
+  border: 1px solid rgba(239, 68, 68, 0.45);
+  border-radius: 10px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tv-dup-item {
+  font-size: 12px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.tv-dup-item:last-child { border-bottom: none; padding-bottom: 0; }
+
+.tv-link {
+  color: #93c5fd;
+  text-decoration: underline;
+  cursor: pointer;
+  word-break: break-all;
+}
+
+.tv-auto-tags {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.tv-file-row {
+  border-bottom: 1px solid var(--border);
+  padding: 8px 2px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.tv-file-row:last-child { border-bottom: none; }
+.tv-file-row.skipped { opacity: 0.5; }
+
+.tv-name-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.tv-ext-badge {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 6px 8px;
+  font-size: 12px;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.tv-file-meta {
+  font-size: 11px;
+  color: var(--muted);
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.tv-footer {
+  position: fixed;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  z-index: 810;
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+  padding: 10px 12px;
+}
