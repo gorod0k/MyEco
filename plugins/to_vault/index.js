@@ -65,6 +65,14 @@ function joinArchivePath(vaultDir, dbRelPath, fileName) {
   return cleanRel ? `${cleanRoot}/${cleanRel}/${fileName}` : `${cleanRoot}/${fileName}`;
 }
 
+function pluralFiles(n) {
+  const mod10 = n % 10;
+  const mod100 = n % 100;
+  if (mod10 === 1 && mod100 !== 11) return 'файл';
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 10 || mod100 >= 20)) return 'файла';
+  return 'файлов';
+}
+
 export async function init(api) {
   if (!api.browser) return;
   ensureCss();
@@ -171,17 +179,16 @@ export async function init(api) {
         if (lon !== 0 || lat !== 0) gpsTag = `@gps:(${lon},${lat})`;
       }
 
-      // Проверка дублей в БД archivarius
+      // Проверка дублей в БД только по имени (полный: имя+размер; неполный: имя)
       const dupRes = await api.native.call('db.query', {
         alias: DB_ALIAS,
-        sql: 'SELECT id, name, path, size FROM archivarius WHERE name = ? OR name = ? OR size = ?',
-        params: [origName, normName, st.size]
+        sql: 'SELECT id, name, path, size FROM archivarius WHERE name = ? OR name = ?',
+        params: [origName, normName]
       });
 
       const matches = dupRes.rows || [];
-      const fullDup = matches.find((r) => (r.name === origName || r.name === normName) && Number(r.size) === Number(st.size));
-      const nameOnly = !fullDup ? matches.filter((r) => r.name === origName || r.name === normName) : [];
-      const sizeOnly = !fullDup ? matches.filter((r) => r.name !== origName && r.name !== normName && Number(r.size) === Number(st.size)) : [];
+      const fullDup = matches.find((r) => Number(r.size) === Number(st.size));
+      const nameOnly = !fullDup ? matches : [];
 
       entries.push({
         srcPath: p,
@@ -195,8 +202,7 @@ export async function init(api) {
         indivTags: '',
         skipDuplicate: Boolean(fullDup),
         fullDup,
-        nameOnly,
-        sizeOnly
+        nameOnly
       });
     }
 
@@ -219,12 +225,11 @@ export async function init(api) {
     const body = document.createElement('div');
     body.className = 'tv-body';
 
-    // 1. Блок предупреждений о дублях (показываем ТОЛЬКО если найдены)
-    const dupItems = entries.filter((e) => e.fullDup || e.nameOnly.length || e.sizeOnly.length);
+    const dupItems = entries.filter((e) => e.fullDup || e.nameOnly.length);
     if (dupItems.length > 0) {
       const dupsBox = document.createElement('div');
       dupsBox.className = 'tv-dups';
-      dupsBox.innerHTML = `<div class="tv-block-title" style="color:#ff7b72">Найдены совпадения в БД</div>`;
+      dupsBox.innerHTML = `<div class="tv-block-title" style="color:#ff7b72">Найдены дубли в БД</div>`;
 
       dupItems.forEach((e) => {
         if (e.fullDup) {
@@ -251,24 +256,11 @@ export async function init(api) {
           row.querySelector('[data-open="db"]').onclick = () => openComparePair(dbFull, e.srcPath);
           dupsBox.appendChild(row);
         });
-        e.sizeOnly.forEach((r) => {
-          const dbFull = joinArchivePath(cfg.vaultDir, r.path, r.name);
-          const row = document.createElement('div');
-          row.className = 'tv-dup-item';
-          row.innerHTML = `
-            <div>ℹ️ <b>Совпадение размера (${api.format.formatSize(e.size)}):</b> ${esc(e.origName)}</div>
-            <div><span class="tv-link" data-open="src">Открыть исходник</span> · <span class="tv-link" data-open="db">В архиве: ${esc((r.path || '') + r.name)}</span></div>
-          `;
-          row.querySelector('[data-open="src"]').onclick = () => openComparePair(e.srcPath, dbFull);
-          row.querySelector('[data-open="db"]').onclick = () => openComparePair(dbFull, e.srcPath);
-          dupsBox.appendChild(row);
-        });
       });
 
       body.appendChild(dupsBox);
     }
 
-    // 2. Дерево папок
     const dirBlock = document.createElement('div');
     dirBlock.className = 'tv-block';
     dirBlock.innerHTML = `<div class="tv-block-title">Целевая папка (${esc(cfg.vaultDir)})</div>`;
@@ -302,7 +294,6 @@ export async function init(api) {
     updateAutoTagsHint('');
     body.appendChild(dirBlock);
 
-    // 3. Общие теги
     const tagsBlock = document.createElement('div');
     tagsBlock.className = 'tv-block';
     tagsBlock.innerHTML = `<div class="tv-block-title">Общие теги</div>`;
@@ -312,7 +303,6 @@ export async function init(api) {
     tagsBlock.append(commonTagsInput, autoTagsHint);
     body.appendChild(tagsBlock);
 
-    // 4. Список файлов (без миниатюр)
     const filesBlock = document.createElement('div');
     filesBlock.className = 'tv-block';
     filesBlock.innerHTML = `<div class="tv-block-title">Файлы</div>`;
@@ -364,7 +354,6 @@ export async function init(api) {
     });
     body.appendChild(filesBlock);
 
-    // 5. Липкая кнопка отправки
     const activeCount = entries.filter((e) => !e.skipDuplicate).length;
     const footer = document.createElement('div');
     footer.className = 'tv-footer';
@@ -422,24 +411,11 @@ export async function init(api) {
     };
   }
 
-  async function findSafeTargetName(targetDir, stem, ext) {
-    let idx = 0;
-    while (true) {
-      const candName = idx === 0
-        ? (ext ? `${stem}.${ext}` : stem)
-        : (ext ? `${stem}_${idx}.${ext}` : `${stem}_${idx}`);
-      const full = `${targetDir}/${candName}`;
-      const st = await api.native.call('fs.stat', { path: full });
-      if (!st.exists) return { fileName: candName, fullPath: full, collision: idx > 0 };
-      if (idx === 0) return { fileName: candName, fullPath: full, existingSize: st.size, exists: true };
-      idx++;
-    }
-  }
-
   async function executeTransfer({ entries, targetDir, relPath, commonTags, tableCols }) {
     let moved = 0;
     let skippedDb = 0;
     let skippedDisk = 0;
+    const movedNames = [];
     const notes = [];
     const movedPaths = [];
     const folderTags = relPath.replace(/\//g, ' ');
@@ -459,7 +435,7 @@ export async function init(api) {
       if (existSt.exists) {
         if (Number(existSt.size) === Number(entry.size)) {
           skippedDisk++;
-          notes.push(`Пропущен (уже есть на диске с тем же размером): ${targetName}`);
+          notes.push(`Пропущен (есть на диске с тем же размером): ${targetName}`);
           continue;
         }
         let i = 1;
@@ -479,6 +455,7 @@ export async function init(api) {
 
       await api.native.call('fs.move', { from: entry.srcPath, to: destPath, overwrite: false });
       movedPaths.push(destPath);
+      movedNames.push(targetName);
 
       let tagsStr = prepareTags(`${commonTags} ${folderTags} ${entry.indivTags}`);
       if (entry.gpsTag) {
@@ -505,25 +482,39 @@ export async function init(api) {
       await api.native.call('fs.mediaScan', { paths: movedPaths });
     }
 
-    return { moved, skippedDb, skippedDisk, notes };
+    return { moved, skippedDb, skippedDisk, relPath, movedNames, notes };
   }
 
-  function showSummaryModal({ moved, skippedDb, skippedDisk, notes }) {
+  function showSummaryModal({ moved, skippedDb, skippedDisk, relPath, movedNames, notes }) {
     closeSummaryFn?.();
     const backdrop = document.createElement('div');
     backdrop.className = 'modal-backdrop';
     const card = document.createElement('div');
     card.className = 'modal-card';
+
+    const skippedHtml = [
+      skippedDb > 0 ? `<div>Пропущено (дубли в БД): <b>${skippedDb}</b></div>` : '',
+      skippedDisk > 0 ? `<div>Пропущено (есть на диске): <b>${skippedDisk}</b></div>` : ''
+    ].filter(Boolean).join('');
+
+    const filesHtml = movedNames.length > 0
+      ? `<div class="logs-box" style="max-height:180px">${movedNames.map(esc).join('\n')}</div>`
+      : '';
+
+    const notesHtml = notes.length > 0
+      ? `<div class="logs-box" style="max-height:120px;color:#fbbf24">${notes.map(esc).join('\n')}</div>`
+      : '';
+
     card.innerHTML = `
       <div class="modal-header">
-        <span>Результат переноса в Vault</span>
+        <span>Перенос ${moved} ${pluralFiles(moved)}</span>
         <button class="btn sm" id="tvs-close">✕</button>
       </div>
       <div class="modal-body">
-        <div>Перенесено: <b>${moved}</b></div>
-        <div>Пропущено (дубли в БД): <b>${skippedDb}</b></div>
-        <div>Пропущено (есть на диске): <b>${skippedDisk}</b></div>
-        ${notes.length ? `<div class="logs-box" style="max-height:160px">${notes.map(esc).join('\n')}</div>` : ''}
+        <div>Папка: <b>${esc(relPath || '/')}</b></div>
+        ${filesHtml}
+        ${skippedHtml}
+        ${notesHtml}
         <button class="btn primary btn-save-center" id="tvs-ok">Готово</button>
       </div>
     `;
@@ -553,13 +544,15 @@ export async function init(api) {
     if (!ctx.handled && closeSummaryFn) {
       closeSummaryFn();
       ctx.handled = true;
-      return;
     }
+  }, 90);
+
+  api.events.on('system:back', (ctx) => {
     if (!ctx.handled && closeOverlayFn) {
       closeOverlayFn();
       ctx.handled = true;
     }
-  });
+  }, 70);
 }
 
 function esc(v) {

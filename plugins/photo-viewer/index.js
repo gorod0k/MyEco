@@ -244,5 +244,5 @@ export async function init(api) {
       closeViewer();
       ctx.handled = true;
     }
-  });
+  }, 80);
 }

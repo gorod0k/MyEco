@@ -169,5 +169,5 @@ export async function init(api) {
     if (!ctx.handled && api.screens.activeId === 'browser' && browser.navigateUp()) {
       ctx.handled = true;
     }
-  });
+  }, 10);
 }

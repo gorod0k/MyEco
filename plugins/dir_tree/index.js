@@ -146,15 +146,21 @@ export async function init(api) {
     pathInput.placeholder = 'Путь в архиве (>2 симв. для фильтра)...';
     pathInput.value = initialPath;
 
+    const clearBtn = document.createElement('button');
+    clearBtn.className = 'btn sm icon-btn';
+    clearBtn.title = 'Сбросить путь';
+    clearBtn.textContent = '✕';
+
     const refreshBtn = document.createElement('button');
     refreshBtn.className = 'btn sm icon-btn';
     refreshBtn.title = 'Обновить дерево папок';
     refreshBtn.textContent = '↻';
 
-    inputRow.append(pathInput, refreshBtn);
+    inputRow.append(pathInput, clearBtn, refreshBtn);
     wrap.append(treeBox, inputRow);
 
     let rootTree = null;
+    let isFiltering = false;
     const expanded = new Set();
 
     function filterTree(node, queryLower) {
@@ -172,6 +178,15 @@ export async function init(api) {
         };
       }
       return null;
+    }
+
+    function expandAncestors(relPath) {
+      const parts = relPath.split('/').filter(Boolean);
+      let acc = '';
+      for (let i = 0; i < parts.length - 1; i++) {
+        acc = acc ? `${acc}/${parts[i]}` : parts[i];
+        expanded.add(acc);
+      }
     }
 
     function renderNodes(nodes, parentEl, queryLower) {
@@ -201,6 +216,7 @@ export async function init(api) {
         if (hasChildren) {
           toggle.onclick = (e) => {
             e.stopPropagation();
+            isFiltering = false;
             if (expanded.has(displayNode.relPath)) expanded.delete(displayNode.relPath);
             else expanded.add(displayNode.relPath);
             renderTree();
@@ -213,6 +229,8 @@ export async function init(api) {
 
         row.append(toggle, label);
         row.onclick = () => {
+          isFiltering = false;
+          expandAncestors(displayNode.relPath);
           pathInput.value = displayNode.relPath;
           onPathChange?.(displayNode.relPath);
           renderTree();
@@ -235,7 +253,7 @@ export async function init(api) {
       treeBox.innerHTML = '';
       if (!rootTree) return;
       const raw = pathInput.value.trim();
-      const queryLower = raw.length > 2 ? raw.toLowerCase() : '';
+      const queryLower = isFiltering && raw.length > 2 ? raw.toLowerCase() : '';
       renderNodes(rootTree.children, treeBox, queryLower);
       if (treeBox.childNodes.length === 0) {
         treeBox.innerHTML = '<div style="color:var(--muted);font-size:12px;padding:6px">Совпадений нет (будет создана новая папка при подтверждении)</div>';
@@ -243,9 +261,19 @@ export async function init(api) {
     }
 
     pathInput.addEventListener('input', () => {
-      onPathChange?.(pathInput.value.trim().replace(/^\/+|\/+$/g, ''));
+      const clean = pathInput.value.trim().replace(/^\/+|\/+$/g, '');
+      isFiltering = clean.length > 2;
+      onPathChange?.(clean);
       renderTree();
     });
+
+    clearBtn.onclick = () => {
+      pathInput.value = '';
+      isFiltering = false;
+      onPathChange?.('');
+      renderTree();
+      pathInput.focus();
+    };
 
     refreshBtn.onclick = async () => {
       treeBox.innerHTML = '<div style="color:var(--muted);font-size:12px;padding:6px">Сканирование...</div>';
@@ -270,6 +298,7 @@ export async function init(api) {
       el: wrap,
       getPath: () => pathInput.value.trim().replace(/^\/+|\/+$/g, ''),
       setPath: (p) => {
+        isFiltering = false;
         pathInput.value = p;
         onPathChange?.(p);
         renderTree();
