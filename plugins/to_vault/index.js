@@ -73,6 +73,10 @@ function pluralFiles(n) {
   return 'файлов';
 }
 
+function VAULT_SVG() {
+  return `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:block"><path d="M21 8v13H3V8"/><path d="M1 3h22v5H1z"/><path d="M10 12h4"/></svg>`;
+}
+
 export async function init(api) {
   if (!api.browser) return;
   ensureCss();
@@ -535,7 +539,7 @@ export async function init(api) {
     if (!paths || paths.length === 0) return null;
     const btn = document.createElement('button');
     btn.className = 'btn sm primary';
-    btn.textContent = 'В Vault';
+    btn.innerHTML = `${VAULT_SVG()} <span>Vault</span>`;
     btn.onclick = () => openVaultForm(paths);
     return btn;
   }, 2);

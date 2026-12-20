@@ -925,10 +925,6 @@ export class BrowserView {
     const row2 = document.createElement('div');
     row2.className = 'bulk-row row-between';
 
-    const countEl = document.createElement('div');
-    countEl.className = 'bulk-count';
-    countEl.textContent = `Выбрано: ${sel.size}`;
-
     const slotRow2 = document.createElement('div');
     slotRow2.className = 'controls-group';
     this.slots.renderInto('browser:bulk-actions', slotRow2, {
@@ -936,7 +932,11 @@ export class BrowserView {
       browser: this
     });
 
-    row2.append(countEl, slotRow2);
+    const countEl = document.createElement('div');
+    countEl.className = 'bulk-count';
+    countEl.textContent = `Выбрано ${sel.size}`;
+
+    row2.append(slotRow2, countEl);
     bar.append(row1, row2);
     this.bulkContainer.appendChild(bar);
   }
