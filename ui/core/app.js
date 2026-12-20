@@ -56,7 +56,6 @@ async function bootstrap() {
 
   const logsScreen = createLogsScreen(api);
 
-  // Системные экраны ядра: Логи (10) -> Настройки (20)
   screens.register({
     id: 'logs',
     title: 'Логи',
@@ -82,7 +81,6 @@ async function bootstrap() {
     onClick: () => window.Native.call('system.reload')
   });
 
-  // Загружаем плагины и сортируем по mod.order
   let pluginNames = Array.isArray(config.extra?.plugins) ? config.extra.plugins : null;
   if (!pluginNames || pluginNames.length === 0) {
     try {
@@ -117,7 +115,6 @@ async function bootstrap() {
 
   screens.syncMenu();
 
-  let lastExitBackAt = 0;
   window.addEventListener('system:back', (ev) => {
     const ctx = { handled: false };
     events.emit('system:back', ctx);
@@ -127,19 +124,18 @@ async function bootstrap() {
     }
     if (screens.goBack()) {
       ev.preventDefault();
-      return;
-    }
-    const now = Date.now();
-    if (now - lastExitBackAt >= 2000) {
-      lastExitBackAt = now;
-      ev.preventDefault();
-      window.Native.call('system.toast', { text: 'Нажмите Назад ещё раз для выхода' });
     }
   });
 
-  // Активируем стартовый экран (если подключена Галерея — открываем её, иначе Настройки)
-  const startId = screens.screens.has('browser') ? 'browser' : 'settings';
-  screens.activate(startId, false);
+  if (screens.screens.has('browser')) {
+    screens.activate('browser', false);
+  } else {
+    screens.activate('settings', false);
+  }
+
+  if (screens.screens.has('notes')) {
+    screens.activate('notes', false);
+  }
 }
 
 bootstrap().catch((err) => {

@@ -116,18 +116,6 @@ export async function init(api) {
     url: notesUrl,
     darkMode: Boolean(cfg.DARK_MODE)
   });
-
-  // Фоновый предпрогрев вкладки Notes после старта основного интерфейса
-  if (dbEx.exists && cfg.PRELOAD_NOTES !== false) {
-    setTimeout(() => {
-      api.native.call('webview.open', {
-        id: 'notes',
-        url: notesUrl,
-        hidden: true,
-        darkMode: Boolean(cfg.DARK_MODE)
-      }).catch(() => {});
-    }, 900);
-  }
 }
 
 function esc(v) {

@@ -1875,11 +1875,17 @@ const Actions = window.Actions;	// alias
 		if (lastNoteId)	Actions.loadNote(lastNoteId);
 			else Actions.showDashboard(); // фоллбэк, если сессия пуста
 	}
+
 window.addEventListener('system:back', (ev) => {
     const hasOpen = $catPicker?.open || ctxMenu.style.display === 'block' ||
                     $leftSidebar?.open || $rightSidebar?.open || lineSelect.enabled;
     if (hasOpen) {
         Actions.handleEscape();
+        ev.preventDefault();
+        return;
+    }
+    if (AppState.mode !== 'dashboard') {
+        Actions.showDashboard();
         ev.preventDefault();
     }
 });

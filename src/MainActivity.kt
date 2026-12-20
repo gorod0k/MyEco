@@ -979,11 +979,7 @@ class MainActivity : Activity(), NativeBridge.UiActions {
         val currentWv = webViews[activeTabKey]
         val isLoaded = webViewLoaded[activeTabKey] == true
         if (currentWv == null || !isLoaded || (activeTabKey == "core" && coreLoadFailed)) {
-            if (activeTabKey != "core") {
-                showWebViewTab("core")
-            } else {
-                handleNativeDoubleBack()
-            }
+            handleNativeDoubleBack()
             return
         }
 
@@ -997,11 +993,7 @@ class MainActivity : Activity(), NativeBridge.UiActions {
             """.trimIndent()
         ) { handled ->
             if (handled != "true") {
-                if (activeTabKey != "core") {
-                    showWebViewTab("core")
-                } else {
-                    finish()
-                }
+                handleNativeDoubleBack()
             }
         }
     }

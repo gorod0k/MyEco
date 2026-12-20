@@ -13,6 +13,10 @@ function folderSvg(isHidden, size = 20) {
   return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="${color}" style="display:block;flex-shrink:0"><path d="M10 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z"/></svg>`;
 }
 
+function homeSvg() {
+  return `<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" style="display:block"><path d="M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z"/></svg>`;
+}
+
 function viewModeSvg(mode, cols) {
   if (mode === 'table') {
     return `<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="display:block"><path d="M3 5h18v3H3V5zm0 5.5h18v3H3v-3zM3 16h18v3H3v-3z"/></svg>`;
@@ -46,13 +50,15 @@ export class BrowserView {
     this.filters = [];
     this.enrichers = [];
     this.closeInfoModal = null;
+    this.renderedFilePaths = [];
+    this.dragRaf = null;
 
     this.events.on('system:back', (ctx) => {
       if (!ctx.handled && this.closeInfoModal) {
         this.closeInfoModal();
         ctx.handled = true;
       }
-    });
+    }, 90);
   }
 
   registerFileHandler(extensions, handler) {
@@ -69,14 +75,31 @@ export class BrowserView {
     this.enrichers.push(fn);
   }
 
-  async openRoot(rootObj) {
+  openRootList() {
+    this.store.set({
+      currentRoot: null,
+      currentPath: '',
+      rawItems: [],
+      visibleItems: [],
+      page: 1,
+      selection: new Set(),
+      loading: false,
+      error: null
+    });
+    this.render();
+  }
+
+  async openRoot(path) {
+    const cleanPath = String(path || '').replace(/\/+$/, '');
+    const title = cleanPath.split('/').pop() || cleanPath;
+    const rootObj = { path: cleanPath, title };
     this.store.set({
       currentRoot: rootObj,
-      currentPath: rootObj.path,
+      currentPath: cleanPath,
       page: 1,
       selection: new Set()
     });
-    await this.loadDir(rootObj.path);
+    await this.loadDir(cleanPath);
   }
 
   async loadDir(dirPath) {
@@ -100,6 +123,10 @@ export class BrowserView {
 
   recompute() {
     const st = this.store.get();
+    if (!st.currentRoot) {
+      this.render();
+      return;
+    }
     const { naturalCompare, getExt } = this.format;
     let list = st.rawItems.filter((item) => this.filters.every((fn) => fn(item, st)));
 
@@ -137,7 +164,11 @@ export class BrowserView {
 
   navigateUp() {
     const st = this.store.get();
-    if (!st.currentRoot || st.currentPath === st.currentRoot.path) return false;
+    if (!st.currentRoot) return false;
+    if (st.currentPath === st.currentRoot.path) {
+      this.openRootList();
+      return true;
+    }
     const parent = st.currentPath.replace(/\/[^/]+$/, '') || st.currentRoot.path;
     const target = parent.length < st.currentRoot.path.length ? st.currentRoot.path : parent;
     this.loadDir(target);
@@ -160,6 +191,32 @@ export class BrowserView {
     }
   }
 
+  selectAllFiles() {
+    const next = new Set(this.store.get().visibleItems.filter((i) => !i.isDir).map((i) => i.path));
+    this.store.set({ selection: next });
+    this.events.emit('selection:changed', { selection: next });
+    this.renderBulkBar();
+    this.syncSelectionDom();
+  }
+
+  selectSameExtFiles() {
+    const st = this.store.get();
+    const { getExt } = this.format;
+    const exts = new Set();
+    for (const p of st.selection) {
+      exts.add(getExt(p.split('/').pop() || p));
+    }
+    const next = new Set(
+      st.visibleItems
+        .filter((i) => !i.isDir && exts.has(getExt(i.name)))
+        .map((i) => i.path)
+    );
+    this.store.set({ selection: next });
+    this.events.emit('selection:changed', { selection: next });
+    this.renderBulkBar();
+    this.syncSelectionDom();
+  }
+
   toggleSelect(path, checked) {
     const next = new Set(this.store.get().selection);
     if (checked) next.add(path);
@@ -180,17 +237,27 @@ export class BrowserView {
 
   syncSelectionDom() {
     const sel = this.store.get().selection;
-    this.rootEl.querySelectorAll('[data-item-path]').forEach((el) => {
+    this.rootEl?.querySelectorAll('[data-item-path]').forEach((el) => {
       el.classList.toggle('selected', sel.has(el.dataset.itemPath));
     });
   }
 
-  attachInteractions(el, item) {
+  attachContainerInteractions(containerEl, items) {
+    const itemsByPath = new Map(items.map((i) => [i.path, i]));
+
     let pressTimer = null;
     let startX = 0;
     let startY = 0;
+    let lastX = 0;
+    let lastY = 0;
     let moved = false;
-    let longPressed = false;
+
+    let dragSelecting = false;
+    let anchorIdx = -1;
+    let lastHitIdx = -1;
+    let baseSelection = null;
+    let dragActionSelect = true;
+    let suppressNextClick = false;
 
     const clearTimer = () => {
       if (pressTimer) {
@@ -199,53 +266,138 @@ export class BrowserView {
       }
     };
 
-    el.addEventListener('touchstart', (e) => {
+    const stopAutoScroll = () => {
+      if (this.dragRaf) {
+        cancelAnimationFrame(this.dragRaf);
+        this.dragRaf = null;
+      }
+    };
+
+    const applyRange = (curIdx) => {
+      if (curIdx < 0 || anchorIdx < 0 || curIdx === lastHitIdx) return;
+      lastHitIdx = curIdx;
+      const lo = Math.min(anchorIdx, curIdx);
+      const hi = Math.max(anchorIdx, curIdx);
+      const next = new Set(baseSelection);
+      for (let i = lo; i <= hi; i++) {
+        const p = this.renderedFilePaths[i];
+        if (!p) continue;
+        if (dragActionSelect) next.add(p);
+        else next.delete(p);
+      }
+      this.store.set({ selection: next });
+      this.syncSelectionDom();
+      this.renderBulkBar();
+    };
+
+    const hitTestAndApply = () => {
+      const el = document.elementFromPoint(lastX, lastY);
+      const target = el?.closest?.('[data-file-idx]');
+      if (target) {
+        applyRange(Number(target.dataset.fileIdx));
+      }
+    };
+
+    const autoScrollStep = () => {
+      if (!dragSelecting) return;
+      const topZone = 90;
+      const bottomZone = window.innerHeight - 95;
+      let delta = 0;
+      if (lastY < topZone) {
+        delta = -Math.max(4, Math.round((topZone - lastY) / 4));
+      } else if (lastY > bottomZone) {
+        delta = Math.max(4, Math.round((lastY - bottomZone) / 4));
+      }
+      if (delta !== 0) {
+        window.scrollBy(0, delta);
+        hitTestAndApply();
+      }
+      this.dragRaf = requestAnimationFrame(autoScrollStep);
+    };
+
+    containerEl.addEventListener('touchstart', (e) => {
+      clearTimer();
+      stopAutoScroll();
+      if (e.touches.length !== 1) return;
+
+      const t = e.touches[0];
+      startX = lastX = t.clientX;
+      startY = lastY = t.clientY;
+      moved = false;
+      dragSelecting = false;
+      suppressNextClick = false;
+
+      const row = e.target.closest('[data-file-idx]');
+      if (!row) return;
+
+      const idx = Number(row.dataset.fileIdx);
+      const path = row.dataset.itemPath;
+
+      pressTimer = setTimeout(() => {
+        pressTimer = null;
+        if (moved) return;
+        dragSelecting = true;
+        suppressNextClick = true;
+        anchorIdx = idx;
+        lastHitIdx = -1;
+        baseSelection = new Set(this.store.get().selection);
+        dragActionSelect = !baseSelection.has(path);
+
+        if (this.bulkContainer) this.bulkContainer.style.pointerEvents = 'none';
+        try { navigator.vibrate?.(25); } catch (_) {}
+
+        applyRange(idx);
+        this.dragRaf = requestAnimationFrame(autoScrollStep);
+      }, 400);
+    }, { passive: true });
+
+    containerEl.addEventListener('touchmove', (e) => {
       if (e.touches.length !== 1) {
         clearTimer();
         return;
       }
       const t = e.touches[0];
-      startX = t.clientX;
-      startY = t.clientY;
-      moved = false;
-      longPressed = false;
+      lastX = t.clientX;
+      lastY = t.clientY;
 
-      if (!item.isDir) {
-        clearTimer();
-        pressTimer = setTimeout(() => {
-          pressTimer = null;
-          if (!moved) {
-            longPressed = true;
-            try { navigator.vibrate?.(20); } catch (_) {}
-            const isSel = this.store.get().selection.has(item.path);
-            this.toggleSelect(item.path, !isSel);
-          }
-        }, 420);
-      }
-    }, { passive: true });
-
-    el.addEventListener('touchmove', (e) => {
-      if (moved || e.touches.length !== 1) {
-        clearTimer();
+      if (!dragSelecting) {
+        if (!moved && Math.hypot(lastX - startX, lastY - startY) > 10) {
+          moved = true;
+          clearTimer();
+        }
         return;
       }
-      const t = e.touches[0];
-      if (Math.hypot(t.clientX - startX, t.clientY - startY) > 10) {
-        moved = true;
-        clearTimer();
+
+      if (e.cancelable) e.preventDefault();
+      hitTestAndApply();
+    }, { passive: false });
+
+    const finishTouch = () => {
+      clearTimer();
+      stopAutoScroll();
+      if (this.bulkContainer) this.bulkContainer.style.pointerEvents = '';
+      if (dragSelecting) {
+        dragSelecting = false;
+        this.events.emit('selection:changed', { selection: this.store.get().selection });
+        setTimeout(() => { suppressNextClick = false; }, 120);
       }
-    }, { passive: true });
+    };
 
-    el.addEventListener('touchend', clearTimer, { passive: true });
-    el.addEventListener('touchcancel', clearTimer, { passive: true });
-    el.addEventListener('contextmenu', (e) => e.preventDefault());
+    containerEl.addEventListener('touchend', finishTouch, { passive: true });
+    containerEl.addEventListener('touchcancel', finishTouch, { passive: true });
+    containerEl.addEventListener('contextmenu', (e) => e.preventDefault());
 
-    el.addEventListener('click', (e) => {
-      if (longPressed) {
-        longPressed = false;
+    containerEl.addEventListener('click', (e) => {
+      if (suppressNextClick) {
+        suppressNextClick = false;
         e.preventDefault();
         return;
       }
+      const row = e.target.closest('[data-item-path]');
+      if (!row) return;
+      const item = itemsByPath.get(row.dataset.itemPath);
+      if (!item) return;
+
       const sel = this.store.get().selection;
       if (!item.isDir && sel.size > 0) {
         this.toggleSelect(item.path, !sel.has(item.path));
@@ -338,64 +490,106 @@ export class BrowserView {
     };
   }
 
+  renderRootListPage(dirs) {
+    const header = document.createElement('header');
+    header.className = 'app-header';
+    header.innerHTML = `<div class="breadcrumbs" style="padding-top:4px;padding-bottom:4px">
+      <span class="crumb current">${homeSvg()}<span>Папки хранилища</span></span>
+    </div>`;
+    this.rootEl.appendChild(header);
+
+    const body = document.createElement('main');
+    body.className = 'browser-body';
+
+    if (!dirs.length) {
+      body.innerHTML = '<div class="empty-state">Нет папок в настройках Галереи (<code>allowed_sdcard_dirs</code>)</div>';
+      this.rootEl.appendChild(body);
+      return;
+    }
+
+    dirs.forEach((dirPath) => {
+      const clean = String(dirPath).replace(/\/+$/, '');
+      const name = clean.split('/').pop() || clean;
+      const row = document.createElement('div');
+      row.className = 'root-list-item';
+      row.innerHTML = `
+        ${folderSvg(name.startsWith('.'), 26)}
+        <div style="min-width:0;flex:1">
+          <div class="root-list-title">${this.esc(name)}</div>
+          <div class="root-list-path">${this.esc(clean)}</div>
+        </div>
+      `;
+      row.onclick = () => this.openRoot(clean);
+      body.appendChild(row);
+    });
+
+    this.rootEl.appendChild(body);
+  }
+
   render() {
     if (!this.rootEl) return;
     const st = this.store.get();
-    const roots = this.getAllowedDirs();
+    const dirs = this.getAllowedDirs();
 
     this.rootEl.innerHTML = '';
+    this.renderedFilePaths = [];
+
+    if (!st.currentRoot) {
+      this.renderRootListPage(dirs);
+      return;
+    }
 
     const header = document.createElement('header');
     header.className = 'app-header';
 
-    const rootsBar = document.createElement('div');
-    rootsBar.className = 'roots-bar';
-    roots.forEach((r) => {
-      const b = document.createElement('button');
-      b.className = 'btn sm' + (st.currentRoot?.path === r.path ? ' active' : '');
-      b.textContent = r.title || r.path;
-      b.onclick = () => this.openRoot(r);
-      rootsBar.appendChild(b);
+    const bc = document.createElement('div');
+    bc.className = 'breadcrumbs';
+
+    const homeCrumb = document.createElement('span');
+    homeCrumb.className = 'crumb';
+    homeCrumb.title = 'К списку папок';
+    homeCrumb.innerHTML = homeSvg();
+    homeCrumb.onclick = () => this.openRootList();
+    bc.appendChild(homeCrumb);
+
+    const sep0 = document.createElement('span');
+    sep0.className = 'crumb-sep';
+    sep0.textContent = '›';
+    bc.appendChild(sep0);
+
+    const rel = st.currentPath.slice(st.currentRoot.path.length).replace(/^\/+/, '');
+    const parts = rel ? rel.split('/') : [];
+
+    const rootCrumb = document.createElement('span');
+    rootCrumb.className = 'crumb' + (parts.length === 0 ? ' current' : '');
+    rootCrumb.innerHTML = `${folderSvg(false, 13)}<span>${this.esc(st.currentRoot.title)}</span>`;
+    rootCrumb.onclick = () => this.loadDir(st.currentRoot.path);
+    bc.appendChild(rootCrumb);
+
+    let acc = st.currentRoot.path;
+    parts.forEach((part, idx) => {
+      const sep = document.createElement('span');
+      sep.className = 'crumb-sep';
+      sep.textContent = '›';
+      bc.appendChild(sep);
+
+      acc += '/' + part;
+      const targetPath = acc;
+      const c = document.createElement('span');
+      c.className = 'crumb' + (idx === parts.length - 1 ? ' current' : '');
+      c.textContent = part;
+      c.onclick = () => this.loadDir(targetPath);
+      bc.appendChild(c);
     });
-    header.appendChild(rootsBar);
 
-    if (st.currentRoot) {
-      const bc = document.createElement('div');
-      bc.className = 'breadcrumbs';
-      const rel = st.currentPath.slice(st.currentRoot.path.length).replace(/^\/+/, '');
-      const parts = rel ? rel.split('/') : [];
+    const infoBtn = document.createElement('button');
+    infoBtn.className = 'btn sm icon-btn crumb-info-btn';
+    infoBtn.title = 'Информация о папке';
+    infoBtn.innerHTML = infoSvg();
+    infoBtn.onclick = () => this.openFolderInfoModal();
+    bc.appendChild(infoBtn);
 
-      const rootCrumb = document.createElement('span');
-      rootCrumb.className = 'crumb' + (parts.length === 0 ? ' current' : '');
-      rootCrumb.innerHTML = `${folderSvg(false, 13)}<span>${this.esc(st.currentRoot.title || st.currentRoot.path)}</span>`;
-      rootCrumb.onclick = () => this.loadDir(st.currentRoot.path);
-      bc.appendChild(rootCrumb);
-
-      let acc = st.currentRoot.path;
-      parts.forEach((part, idx) => {
-        const sep = document.createElement('span');
-        sep.className = 'crumb-sep';
-        sep.textContent = '›';
-        bc.appendChild(sep);
-
-        acc += '/' + part;
-        const targetPath = acc;
-        const c = document.createElement('span');
-        c.className = 'crumb' + (idx === parts.length - 1 ? ' current' : '');
-        c.textContent = part;
-        c.onclick = () => this.loadDir(targetPath);
-        bc.appendChild(c);
-      });
-
-      const infoBtn = document.createElement('button');
-      infoBtn.className = 'btn sm icon-btn crumb-info-btn';
-      infoBtn.title = 'Информация о папке';
-      infoBtn.innerHTML = infoSvg();
-      infoBtn.onclick = () => this.openFolderInfoModal();
-      bc.appendChild(infoBtn);
-
-      header.appendChild(bc);
-    }
+    header.appendChild(bc);
 
     const ctrl = document.createElement('div');
     ctrl.className = 'controls-bar';
@@ -510,6 +704,10 @@ export class BrowserView {
         + (st.selection.has(item.path) ? ' selected' : '')
         + (isHiddenDir ? ' is-hidden-dir' : '');
       tr.dataset.itemPath = item.path;
+      if (!item.isDir) {
+        tr.dataset.fileIdx = String(this.renderedFilePaths.length);
+        this.renderedFilePaths.push(item.path);
+      }
 
       const tdName = document.createElement('td');
       const wrap = document.createElement('div');
@@ -547,10 +745,10 @@ export class BrowserView {
       tdDate.textContent = formatDate(item.mtime);
 
       tr.append(tdName, tdSize, tdDate);
-      this.attachInteractions(tr, item);
       tbody.appendChild(tr);
     });
 
+    this.attachContainerInteractions(tbody, items);
     return table;
   }
 
@@ -569,6 +767,10 @@ export class BrowserView {
         + (st.selection.has(item.path) ? ' selected' : '')
         + (isHiddenDir ? ' is-hidden-dir' : '');
       tile.dataset.itemPath = item.path;
+      if (!item.isDir) {
+        tile.dataset.fileIdx = String(this.renderedFilePaths.length);
+        this.renderedFilePaths.push(item.path);
+      }
 
       const thumbWrap = document.createElement('div');
       thumbWrap.className = 'tile-thumb-wrap';
@@ -627,10 +829,10 @@ export class BrowserView {
       }
 
       tile.append(thumbWrap, info);
-      this.attachInteractions(tile, item);
       grid.appendChild(tile);
     });
 
+    this.attachContainerInteractions(grid, items);
     return grid;
   }
 
@@ -674,26 +876,64 @@ export class BrowserView {
     const sel = this.store.get().selection;
     if (sel.size === 0) return;
 
+    const { getExt } = this.format;
+    const exts = new Set();
+    for (const p of sel) {
+      exts.add(getExt(p.split('/').pop() || p));
+    }
+    const extLabel = exts.size === 1 ? `*.${Array.from(exts)[0] || 'без'}` : 'Тип';
+
     const bar = document.createElement('div');
     bar.className = 'bulk-bar';
 
-    const left = document.createElement('div');
-    left.textContent = `Выбрано: ${sel.size}`;
+    const row1 = document.createElement('div');
+    row1.className = 'bulk-row';
 
-    const right = document.createElement('div');
-    right.className = 'controls-group';
-    this.slots.renderInto('browser:bulk-actions', right, {
+    const leftRow1 = document.createElement('div');
+    leftRow1.className = 'controls-group';
+
+    const allBtn = document.createElement('button');
+    allBtn.className = 'btn sm';
+    allBtn.textContent = 'Все';
+    allBtn.onclick = () => this.selectAllFiles();
+
+    const extBtn = document.createElement('button');
+    extBtn.className = 'btn sm';
+    extBtn.textContent = extLabel;
+    extBtn.onclick = () => this.selectSameExtFiles();
+
+    const slotRow1 = document.createElement('div');
+    slotRow1.className = 'controls-group';
+    this.slots.renderInto('browser:bulk-row1', slotRow1, {
       paths: Array.from(sel),
       browser: this
     });
 
-    const clearBtn = document.createElement('button');
-    clearBtn.className = 'btn sm';
-    clearBtn.textContent = 'Снять';
-    clearBtn.onclick = () => this.clearSelection();
-    right.appendChild(clearBtn);
+    leftRow1.append(allBtn, extBtn, slotRow1);
 
-    bar.append(left, right);
+    const clearBtn = document.createElement('button');
+    clearBtn.className = 'btn sm icon-btn';
+    clearBtn.textContent = '✕';
+    clearBtn.onclick = () => this.clearSelection();
+
+    row1.append(leftRow1, clearBtn);
+
+    const row2 = document.createElement('div');
+    row2.className = 'bulk-row';
+
+    const slotRow2 = document.createElement('div');
+    slotRow2.className = 'controls-group';
+    this.slots.renderInto('browser:bulk-actions', slotRow2, {
+      paths: Array.from(sel),
+      browser: this
+    });
+
+    const countEl = document.createElement('div');
+    countEl.className = 'bulk-count';
+    countEl.textContent = `Выбрано: ${sel.size}`;
+
+    row2.append(slotRow2, countEl);
+    bar.append(row1, row2);
     this.bulkContainer.appendChild(bar);
   }
 

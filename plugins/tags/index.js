@@ -209,7 +209,7 @@ export async function init(api) {
     return container;
   });
 
-  api.slots.register('browser:bulk-actions', ({ paths }) => {
+  api.slots.register('browser:bulk-row1', ({ paths }) => {
     const btn = document.createElement('button');
     btn.className = 'btn sm primary';
     btn.textContent = 'Теги';
