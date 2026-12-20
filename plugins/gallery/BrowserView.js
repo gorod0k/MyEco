@@ -57,8 +57,13 @@ export class BrowserView {
       if (!ctx.handled && this.closeInfoModal) {
         this.closeInfoModal();
         ctx.handled = true;
+        return;
       }
-    }, 90);
+      if (!ctx.handled && this.store.get().selection.size > 0) {
+        this.clearSelection();
+        ctx.handled = true;
+      }
+    }, 60);
   }
 
   registerFileHandler(extensions, handler) {
@@ -873,7 +878,8 @@ export class BrowserView {
   renderBulkBar() {
     if (!this.bulkContainer) return;
     this.bulkContainer.innerHTML = '';
-    const sel = this.store.get().selection;
+    const st = this.store.get();
+    const sel = st.selection;
     if (sel.size === 0) return;
 
     const { getExt } = this.format;
@@ -883,24 +889,15 @@ export class BrowserView {
     }
     const extLabel = exts.size === 1 ? `*.${Array.from(exts)[0] || 'без'}` : 'Тип';
 
+    const allFiles = st.visibleItems.filter((i) => !i.isDir);
+    const allSelected = allFiles.length > 0 && allFiles.every((f) => sel.has(f.path));
+
     const bar = document.createElement('div');
     bar.className = 'bulk-bar';
 
+    // Строка 1 (справа): [Теги] [*.ext] [Все / Снять]
     const row1 = document.createElement('div');
     row1.className = 'bulk-row';
-
-    const leftRow1 = document.createElement('div');
-    leftRow1.className = 'controls-group';
-
-    const allBtn = document.createElement('button');
-    allBtn.className = 'btn sm';
-    allBtn.textContent = 'Все';
-    allBtn.onclick = () => this.selectAllFiles();
-
-    const extBtn = document.createElement('button');
-    extBtn.className = 'btn sm';
-    extBtn.textContent = extLabel;
-    extBtn.onclick = () => this.selectSameExtFiles();
 
     const slotRow1 = document.createElement('div');
     slotRow1.className = 'controls-group';
@@ -909,17 +906,28 @@ export class BrowserView {
       browser: this
     });
 
-    leftRow1.append(allBtn, extBtn, slotRow1);
+    const extBtn = document.createElement('button');
+    extBtn.className = 'btn sm';
+    extBtn.textContent = extLabel;
+    extBtn.onclick = () => this.selectSameExtFiles();
 
-    const clearBtn = document.createElement('button');
-    clearBtn.className = 'btn sm icon-btn';
-    clearBtn.textContent = '✕';
-    clearBtn.onclick = () => this.clearSelection();
+    const toggleAllBtn = document.createElement('button');
+    toggleAllBtn.className = 'btn sm' + (allSelected ? ' active' : '');
+    toggleAllBtn.textContent = allSelected ? 'Снять' : 'Все';
+    toggleAllBtn.onclick = () => {
+      if (allSelected) this.clearSelection();
+      else this.selectAllFiles();
+    };
 
-    row1.append(leftRow1, clearBtn);
+    row1.append(slotRow1, extBtn, toggleAllBtn);
 
+    // Строка 2: Выбрано: N (слева) | [Пано] [В Vault] (справа)
     const row2 = document.createElement('div');
-    row2.className = 'bulk-row';
+    row2.className = 'bulk-row row-between';
+
+    const countEl = document.createElement('div');
+    countEl.className = 'bulk-count';
+    countEl.textContent = `Выбрано: ${sel.size}`;
 
     const slotRow2 = document.createElement('div');
     slotRow2.className = 'controls-group';
@@ -928,11 +936,7 @@ export class BrowserView {
       browser: this
     });
 
-    const countEl = document.createElement('div');
-    countEl.className = 'bulk-count';
-    countEl.textContent = `Выбрано: ${sel.size}`;
-
-    row2.append(slotRow2, countEl);
+    row2.append(countEl, slotRow2);
     bar.append(row1, row2);
     this.bulkContainer.appendChild(bar);
   }

@@ -1,5 +1,6 @@
 export const order = 25;
-const IMAGE_EXTS = new Set(['jpg', 'jpeg', 'png', 'webp', 'heic', 'heif', 'bmp']);
+
+const IMAGE_EXTS = new Set(['jpg', 'jpeg', 'png', 'webp', 'heic', 'heif', 'bmp', 'gif', 'avif']);
 const PENDING_KEY = 'myeco_bimostitch_pending';
 
 const DEFAULTS = {
@@ -15,6 +16,7 @@ function PANO_SVG() {
 
 export async function init(api) {
   if (!api.browser) return;
+
   let closeModalFn = null;
   let pluginCfg = await api.settings.loadPluginConfig('bimostitch', DEFAULTS);
 
@@ -344,5 +346,5 @@ export async function init(api) {
       closeModalFn();
       ctx.handled = true;
     }
-  });
+  }, 85);
 }
