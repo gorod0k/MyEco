@@ -52,6 +52,7 @@ export class BrowserView {
     this.closeInfoModal = null;
     this.renderedFilePaths = [];
     this.dragRaf = null;
+    this.extSelectActive = false;
 
     this.events.on('system:back', (ctx) => {
       if (!ctx.handled && this.closeInfoModal) {
@@ -108,6 +109,7 @@ export class BrowserView {
   }
 
   async loadDir(dirPath) {
+    this.extSelectActive = false;
     this.store.set({ currentPath: dirPath, loading: true, error: null, page: 1, selection: new Set() });
     this.render();
     try {
@@ -197,6 +199,7 @@ export class BrowserView {
   }
 
   selectAllFiles() {
+    this.extSelectActive = false;
     const next = new Set(this.store.get().visibleItems.filter((i) => !i.isDir).map((i) => i.path));
     this.store.set({ selection: next });
     this.events.emit('selection:changed', { selection: next });
@@ -205,6 +208,7 @@ export class BrowserView {
   }
 
   selectSameExtFiles() {
+    this.extSelectActive = true;
     const st = this.store.get();
     const { getExt } = this.format;
     const exts = new Set();
@@ -223,6 +227,7 @@ export class BrowserView {
   }
 
   toggleSelect(path, checked) {
+    this.extSelectActive = false;
     const next = new Set(this.store.get().selection);
     if (checked) next.add(path);
     else next.delete(path);
@@ -233,6 +238,7 @@ export class BrowserView {
   }
 
   clearSelection() {
+    this.extSelectActive = false;
     const next = new Set();
     this.store.set({ selection: next });
     this.events.emit('selection:changed', { selection: next });
@@ -275,6 +281,7 @@ export class BrowserView {
       if (this.dragRaf) {
         cancelAnimationFrame(this.dragRaf);
         this.dragRaf = null;
+    this.extSelectActive = false;
       }
     };
 
@@ -341,6 +348,7 @@ export class BrowserView {
       pressTimer = setTimeout(() => {
         pressTimer = null;
         if (moved) return;
+        this.extSelectActive = false;
         dragSelecting = true;
         suppressNextClick = true;
         anchorIdx = idx;
@@ -887,7 +895,7 @@ export class BrowserView {
     for (const p of sel) {
       exts.add(getExt(p.split('/').pop() || p));
     }
-    const extLabel = exts.size === 1 ? `*.${Array.from(exts)[0] || 'без'}` : 'Тип';
+    const extLabel = exts.size === 1 ? `*.${Array.from(exts)[0] || 'без'}` : '*.ext';
 
     const allFiles = st.visibleItems.filter((i) => !i.isDir);
     const allSelected = allFiles.length > 0 && allFiles.every((f) => sel.has(f.path));
@@ -906,8 +914,10 @@ export class BrowserView {
       browser: this
     });
 
+    const sameExtMatches = allFiles.filter((f) => exts.has(getExt(f.name)));
+    const extBtnActive = this.extSelectActive || (sameExtMatches.length > 1 && sameExtMatches.every((f) => sel.has(f.path)) && !allSelected);
     const extBtn = document.createElement('button');
-    extBtn.className = 'btn sm';
+    extBtn.className = 'btn sm' + (extBtnActive ? ' active' : '');
     extBtn.textContent = extLabel;
     extBtn.onclick = () => this.selectSameExtFiles();
 

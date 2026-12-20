@@ -29,9 +29,11 @@ export async function init(api) {
   ensureCss();
 
   let galleryCfg = await api.settings.loadPluginConfig('gallery', {
-    allowed_sdcard_dirs: DEFAULT_ALLOWED_DIRS
+    allowed_sdcard_dirs: DEFAULT_ALLOWED_DIRS,
+    pageSize: 48
   });
   galleryCfg.allowed_sdcard_dirs = normalizeDirs(galleryCfg.allowed_sdcard_dirs);
+  galleryCfg.pageSize = Math.min(1000, Math.max(10, Number(galleryCfg.pageSize) || 48));
 
   api.store.set({
     currentRoot: null,
@@ -43,7 +45,7 @@ export async function init(api) {
     sortBy: 'name',
     sortDir: 'desc',
     page: 1,
-    pageSize: 48,
+    pageSize: galleryCfg.pageSize,
     selection: new Set(),
     loading: false,
     error: null
@@ -111,21 +113,35 @@ export async function init(api) {
         drawRows();
       };
 
+      const psLbl = document.createElement('div');
+      psLbl.className = 'field-label';
+      psLbl.textContent = 'Файлов на странице (от 10 до 1000)';
+
+      const psInput = document.createElement('input');
+      psInput.className = 'input';
+      psInput.type = 'number';
+      psInput.min = '10';
+      psInput.max = '1000';
+      psInput.value = String(galleryCfg.pageSize || 48);
+
       const saveBtn = document.createElement('button');
       saveBtn.className = 'btn primary btn-save-center';
       saveBtn.textContent = 'Сохранить настройки Галереи';
       saveBtn.onclick = async () => {
         const cleaned = normalizeDirs(dirs);
-        const next = { ...galleryCfg, allowed_sdcard_dirs: cleaned };
+        const ps = Math.min(1000, Math.max(10, Number(psInput.value) || 48));
+        psInput.value = String(ps);
+        const next = { ...galleryCfg, allowed_sdcard_dirs: cleaned, pageSize: ps };
         await api.settings.savePluginConfig('gallery', next);
         galleryCfg = next;
+        api.store.set({ pageSize: ps, page: 1 });
         await api.native.call('system.toast', { text: 'Настройки Галереи сохранены' });
         if (api.screens.activeId === 'browser') {
-          browser.render();
+          browser.recompute();
         }
       };
 
-      el.append(lbl, listEl, addBtn, saveBtn);
+      el.append(lbl, listEl, addBtn, psLbl, psInput, saveBtn);
     }
   });
 

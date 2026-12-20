@@ -84,6 +84,7 @@ export async function init(api) {
   let cfg = await api.settings.loadPluginConfig('to_vault', DEFAULTS);
   let closeOverlayFn = null;
   let closeSummaryFn = null;
+  let cancelLoadFn = null;
 
   api.settings.registerSection({
     id: 'to_vault',
@@ -158,7 +159,32 @@ export async function init(api) {
     const rawItemsMap = new Map(api.store.get().rawItems.map((i) => [i.path, i]));
     const entries = [];
 
-    for (const p of paths) {
+    let canceled = false;
+    const loadBackdrop = document.createElement('div');
+    loadBackdrop.className = 'modal-backdrop';
+    loadBackdrop.innerHTML = `
+      <div class="modal-card" style="max-width:300px;align-items:center;padding:20px;gap:12px;text-align:center">
+        <div class="tv-spinner"></div>
+        <div style="font-size:14px;font-weight:600">Подготовка файлов...</div>
+        <div id="tv-load-counter" style="font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums">0 / ${paths.length}</div>
+        <button class="btn sm" id="tv-load-cancel">Отмена</button>
+      </div>
+    `;
+    document.body.appendChild(loadBackdrop);
+    const counterEl = loadBackdrop.querySelector('#tv-load-counter');
+    const closeLoad = () => {
+      canceled = true;
+      loadBackdrop.remove();
+      cancelLoadFn = null;
+    };
+    cancelLoadFn = closeLoad;
+    loadBackdrop.querySelector('#tv-load-cancel').onclick = closeLoad;
+
+    try {
+      for (let idx = 0; idx < paths.length; idx++) {
+        if (canceled) return;
+        const p = paths[idx];
+        counterEl.textContent = `${idx + 1} / ${paths.length}`;
       const st = rawItemsMap.get(p) || await api.native.call('fs.stat', { path: p });
       const origName = p.split('/').pop() || p;
       const { stem, ext } = getStemAndExt(origName);
@@ -208,8 +234,13 @@ export async function init(api) {
         fullDup,
         nameOnly
       });
+      }
+    } finally {
+      loadBackdrop.remove();
+      cancelLoadFn = null;
     }
 
+    if (canceled) return;
     renderOverlay(entries, tableCols);
   }
 
@@ -538,13 +569,18 @@ export async function init(api) {
   api.slots.register('browser:bulk-actions', ({ paths }) => {
     if (!paths || paths.length === 0) return null;
     const btn = document.createElement('button');
-    btn.className = 'btn sm primary';
+    btn.className = 'btn sm';
     btn.innerHTML = `${VAULT_SVG()} <span>Vault</span>`;
     btn.onclick = () => openVaultForm(paths);
     return btn;
   }, 2);
 
   api.events.on('system:back', (ctx) => {
+    if (!ctx.handled && cancelLoadFn) {
+      cancelLoadFn();
+      ctx.handled = true;
+      return;
+    }
     if (!ctx.handled && closeSummaryFn) {
       closeSummaryFn();
       ctx.handled = true;

@@ -211,8 +211,9 @@ export async function init(api) {
 
   api.slots.register('browser:bulk-row1', ({ paths }) => {
     const btn = document.createElement('button');
-    btn.className = 'btn sm primary';
-    btn.textContent = 'Теги';
+    btn.className = 'btn sm icon-btn';
+    btn.title = 'Теги';
+    btn.innerHTML = TAG_SVG();
     btn.onclick = () => openBulkModal(paths);
     return btn;
   });
