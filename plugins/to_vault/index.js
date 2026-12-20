@@ -2,11 +2,14 @@ export const order = 30;
 
 const IMAGE_EXTS = new Set(['jpg', 'jpeg', 'png', 'webp', 'gif', 'svg', 'avif', 'bmp', 'heic', 'heif']);
 const EXIF_EXTS = new Set(['jpg', 'jpeg', 'heic', 'heif', 'webp', 'png']);
+const AVIF_CONVERT_EXTS = new Set(['jpg', 'jpeg', 'heic', 'heif', 'bmp', 'png', 'webp']);
 const DB_ALIAS = 'archivarius';
 
 const DEFAULTS = {
   vaultDir: '/sdcard/ARHIVARIUS/DATA',
-  dbPath: '/sdcard/MyEco/data/archivarius.db'
+  dbPath: '/sdcard/MyEco/data/archivarius.db',
+  compressAvif: true,
+  avifQuality: 75
 };
 
 function ensureCss() {
@@ -17,6 +20,10 @@ function ensureCss() {
   link.rel = 'stylesheet';
   link.href = 'https://app.local/plugins/to_vault/to_vault.css';
   document.head.appendChild(link);
+}
+
+function VAULT_SVG() {
+  return `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:block"><path d="M21 8v13H3V8"/><path d="M1 3h22v5H1z"/><path d="M10 12h4"/></svg>`;
 }
 
 function getStemAndExt(filename) {
@@ -59,6 +66,10 @@ function prepareTags(rawStr) {
   return Array.from(new Set(parts)).join(' ');
 }
 
+function escapeSqlLike(s) {
+  return String(s).replace(/\\/g, '\\\\').replace(/%/g, '\\%').replace(/_/g, '\\_');
+}
+
 function joinArchivePath(vaultDir, dbRelPath, fileName) {
   const cleanRoot = vaultDir.replace(/\/+$/, '');
   const cleanRel = String(dbRelPath || '').replace(/^\/+|\/+$/g, '');
@@ -73,15 +84,14 @@ function pluralFiles(n) {
   return 'файлов';
 }
 
-function VAULT_SVG() {
-  return `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:block"><path d="M21 8v13H3V8"/><path d="M1 3h22v5H1z"/><path d="M10 12h4"/></svg>`;
-}
-
 export async function init(api) {
   if (!api.browser) return;
   ensureCss();
 
   let cfg = await api.settings.loadPluginConfig('to_vault', DEFAULTS);
+  cfg.avifQuality = Math.min(100, Math.max(1, Number(cfg.avifQuality) || 75));
+  cfg.compressAvif = cfg.compressAvif !== false;
+
   let closeOverlayFn = null;
   let closeSummaryFn = null;
   let cancelLoadFn = null;
@@ -100,12 +110,17 @@ export async function init(api) {
         <input class="input" id="tv-vault-dir" value="${esc(cfg.vaultDir)}">
         <div class="field-label">База данных SQLite (archivarius) ${dSt.exists ? '✓' : '⚠ НЕ НАЙДЕНА'}</div>
         <input class="input" id="tv-db-path" value="${esc(cfg.dbPath)}">
+        <div class="field-label">Качество сжатия AVIF (1–100, по умолч. 75)</div>
+        <input class="input" id="tv-avif-q" type="number" min="1" max="100" value="${Number(cfg.avifQuality) || 75}">
         <button class="btn primary btn-save-center" id="tv-save-cfg">Сохранить настройки To Vault</button>
       `;
       el.querySelector('#tv-save-cfg').onclick = async () => {
+        const q = Math.min(100, Math.max(1, Number(el.querySelector('#tv-avif-q').value) || 75));
         const next = {
+          ...cfg,
           vaultDir: el.querySelector('#tv-vault-dir').value.trim().replace(/\/+$/, ''),
-          dbPath: el.querySelector('#tv-db-path').value.trim()
+          dbPath: el.querySelector('#tv-db-path').value.trim(),
+          avifQuality: q
         };
         await api.settings.savePluginConfig('to_vault', next);
         cfg = next;
@@ -141,6 +156,34 @@ export async function init(api) {
     }
   }
 
+  function createSpinnerModal(titleText, totalCount, onCancel) {
+    const loadBackdrop = document.createElement('div');
+    loadBackdrop.className = 'modal-backdrop';
+    loadBackdrop.innerHTML = `
+      <div class="modal-card" style="max-width:300px;align-items:center;padding:20px;gap:12px;text-align:center">
+        <div class="tv-spinner"></div>
+        <div id="tv-spin-title" style="font-size:14px;font-weight:600">${esc(titleText)}</div>
+        <div id="tv-spin-counter" style="font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums">0 / ${totalCount}</div>
+        ${onCancel ? '<button class="btn sm" id="tv-spin-cancel">Отмена</button>' : ''}
+      </div>
+    `;
+    document.body.appendChild(loadBackdrop);
+    if (onCancel) {
+      loadBackdrop.querySelector('#tv-spin-cancel').onclick = onCancel;
+    }
+    return {
+      setCounter: (txt) => {
+        const el = loadBackdrop.querySelector('#tv-spin-counter');
+        if (el) el.textContent = txt;
+      },
+      setTitle: (txt) => {
+        const el = loadBackdrop.querySelector('#tv-spin-title');
+        if (el) el.textContent = txt;
+      },
+      close: () => loadBackdrop.remove()
+    };
+  }
+
   async function openVaultForm(paths) {
     if (!cfg.vaultDir || !cfg.dbPath) {
       api.native.call('system.toast', { text: 'Настройте vaultDir и dbPath в Настройках' });
@@ -160,83 +203,77 @@ export async function init(api) {
     const entries = [];
 
     let canceled = false;
-    const loadBackdrop = document.createElement('div');
-    loadBackdrop.className = 'modal-backdrop';
-    loadBackdrop.innerHTML = `
-      <div class="modal-card" style="max-width:300px;align-items:center;padding:20px;gap:12px;text-align:center">
-        <div class="tv-spinner"></div>
-        <div style="font-size:14px;font-weight:600">Подготовка файлов...</div>
-        <div id="tv-load-counter" style="font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums">0 / ${paths.length}</div>
-        <button class="btn sm" id="tv-load-cancel">Отмена</button>
-      </div>
-    `;
-    document.body.appendChild(loadBackdrop);
-    const counterEl = loadBackdrop.querySelector('#tv-load-counter');
-    const closeLoad = () => {
+    const spinner = createSpinnerModal('Подготовка файлов...', paths.length, () => {
       canceled = true;
-      loadBackdrop.remove();
+      spinner.close();
+      cancelLoadFn = null;
+    });
+    cancelLoadFn = () => {
+      canceled = true;
+      spinner.close();
       cancelLoadFn = null;
     };
-    cancelLoadFn = closeLoad;
-    loadBackdrop.querySelector('#tv-load-cancel').onclick = closeLoad;
 
     try {
       for (let idx = 0; idx < paths.length; idx++) {
         if (canceled) return;
         const p = paths[idx];
-        counterEl.textContent = `${idx + 1} / ${paths.length}`;
-      const st = rawItemsMap.get(p) || await api.native.call('fs.stat', { path: p });
-      const origName = p.split('/').pop() || p;
-      const { stem, ext } = getStemAndExt(origName);
-      const normStem = normalizeStem(stem);
-      const normName = ext ? `${normStem}.${ext}` : normStem;
+        spinner.setCounter(`${idx + 1} / ${paths.length}`);
 
-      let exifInfo = null;
-      if (EXIF_EXTS.has(ext)) {
-        try { exifInfo = await api.native.call('media.getExif', { path: p }); } catch (_) {}
-      }
+        const st = rawItemsMap.get(p) || await api.native.call('fs.stat', { path: p });
+        const origName = p.split('/').pop() || p;
+        const { stem: origStem, ext } = getStemAndExt(origName);
+        const normStem = normalizeStem(origStem);
 
-      const createdStr =
-        parseExifDateStr(exifInfo?.dateTime) ||
-        parseDateFromFilename(origName) ||
-        formatSqlDate(st.mtime || Date.now());
-      const changedStr = formatSqlDate(st.mtime || Date.now());
+        let exifInfo = null;
+        if (EXIF_EXTS.has(ext)) {
+          try { exifInfo = await api.native.call('media.getExif', { path: p }); } catch (_) {}
+        }
 
-      let gpsTag = '';
-      if (exifInfo && typeof exifInfo.gpsLat === 'number' && typeof exifInfo.gpsLon === 'number') {
-        const lon = Math.round(exifInfo.gpsLon * 100000) / 100000;
-        const lat = Math.round(exifInfo.gpsLat * 100000) / 100000;
-        if (lon !== 0 || lat !== 0) gpsTag = `@gps:(${lon},${lat})`;
-      }
+        const createdStr =
+          parseExifDateStr(exifInfo?.dateTime) ||
+          parseDateFromFilename(origName) ||
+          formatSqlDate(st.mtime || Date.now());
+        const changedStr = formatSqlDate(st.mtime || Date.now());
 
-      // Проверка дублей в БД только по имени (полный: имя+размер; неполный: имя)
-      const dupRes = await api.native.call('db.query', {
-        alias: DB_ALIAS,
-        sql: 'SELECT id, name, path, size FROM archivarius WHERE name = ? OR name = ?',
-        params: [origName, normName]
-      });
+        let gpsTag = '';
+        if (exifInfo && typeof exifInfo.gpsLat === 'number' && typeof exifInfo.gpsLon === 'number') {
+          const lon = Math.round(exifInfo.gpsLon * 100000) / 100000;
+          const lat = Math.round(exifInfo.gpsLat * 100000) / 100000;
+          if (lon !== 0 || lat !== 0) gpsTag = `@gps:(${lon},${lat})`;
+        }
 
-      const matches = dupRes.rows || [];
-      const fullDup = matches.find((r) => Number(r.size) === Number(st.size));
-      const nameOnly = !fullDup ? matches : [];
+        // Проверка дублей по имени БЕЗ расширения (без проверки размера)
+        const dupRes = await api.native.call('db.query', {
+          alias: DB_ALIAS,
+          sql: `SELECT id, name, path, size FROM archivarius
+                WHERE name = ? OR name LIKE ? ESCAPE '\\' OR name = ? OR name LIKE ? ESCAPE '\\'`,
+          params: [origStem, `${escapeSqlLike(origStem)}.%`, normStem, `${escapeSqlLike(normStem)}.%`]
+        });
 
-      entries.push({
-        srcPath: p,
-        origName,
-        ext,
-        editStem: normStem,
-        size: st.size,
-        createdStr,
-        changedStr,
-        gpsTag,
-        indivTags: '',
-        skipDuplicate: Boolean(fullDup),
-        fullDup,
-        nameOnly
-      });
+        const origLower = origStem.toLowerCase();
+        const normLower = normStem.toLowerCase();
+        const stemMatches = (dupRes.rows || []).filter((r) => {
+          const rStem = getStemAndExt(r.name).stem.toLowerCase();
+          return rStem === origLower || rStem === normLower;
+        });
+
+        entries.push({
+          srcPath: p,
+          origName,
+          ext,
+          editStem: normStem,
+          size: st.size,
+          createdStr,
+          changedStr,
+          gpsTag,
+          indivTags: '',
+          skipSelected: false, // пользователь решает сам
+          stemMatches
+        });
       }
     } finally {
-      loadBackdrop.remove();
+      spinner.close();
       cancelLoadFn = null;
     }
 
@@ -260,42 +297,71 @@ export async function init(api) {
     const body = document.createElement('div');
     body.className = 'tv-body';
 
-    const dupItems = entries.filter((e) => e.fullDup || e.nameOnly.length);
+    const footer = document.createElement('div');
+    footer.className = 'tv-footer';
+    const submitBtn = document.createElement('button');
+    submitBtn.className = 'btn primary btn-save-center';
+    submitBtn.style.marginTop = '0';
+    footer.appendChild(submitBtn);
+
+    function updateSubmitBtn() {
+      const activeCount = entries.filter((e) => !e.skipSelected).length;
+      submitBtn.disabled = activeCount === 0;
+      submitBtn.textContent = activeCount > 0 ? `Перенести в Vault (${activeCount})` : 'Нет выбранных файлов';
+    }
+
+    // 1. Блок предупреждений о возможных дублях (по имени без расширения)
+    const dupItems = entries.filter((e) => e.stemMatches.length > 0);
+    const rowEls = new Map();
+
     if (dupItems.length > 0) {
       const dupsBox = document.createElement('div');
       dupsBox.className = 'tv-dups';
-      dupsBox.innerHTML = `<div class="tv-block-title" style="color:#ff7b72">Найдены дубли в БД</div>`;
+      dupsBox.innerHTML = `<div class="tv-block-title" style="color:#fbbf24">Возможные дубли по имени в БД</div>`;
 
       dupItems.forEach((e) => {
-        if (e.fullDup) {
-          const dbFull = joinArchivePath(cfg.vaultDir, e.fullDup.path, e.fullDup.name);
-          const row = document.createElement('div');
-          row.className = 'tv-dup-item';
-          row.innerHTML = `
-            <div>⛔ <b>Полный дубль (пропущен):</b> ${esc(e.origName)} (${api.format.formatSize(e.size)})</div>
-            <div><span class="tv-link" data-open="src">Открыть исходник</span> · <span class="tv-link" data-open="db">В архиве: ${esc((e.fullDup.path || '') + e.fullDup.name)}</span></div>
-          `;
-          row.querySelector('[data-open="src"]').onclick = () => openComparePair(e.srcPath, dbFull);
-          row.querySelector('[data-open="db"]').onclick = () => openComparePair(dbFull, e.srcPath);
-          dupsBox.appendChild(row);
-        }
-        e.nameOnly.forEach((r) => {
+        const box = document.createElement('div');
+        box.className = 'tv-dup-item';
+
+        const linksHtml = e.stemMatches.map((r, i) => {
+          const dbRel = (r.path || '') + r.name;
+          return `<span class="tv-link" data-db-idx="${i}">В архиве: ${esc(dbRel)} (${api.format.formatSize(r.size)})</span>`;
+        }).join('<br>');
+
+        box.innerHTML = `
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+            <span>⚠️ <b>${esc(e.origName)}</b> (${api.format.formatSize(e.size)})</span>
+            <label style="display:flex;align-items:center;gap:4px;font-size:12px;white-space:nowrap">
+              <input type="checkbox" class="tv-dup-skip"> Пропустить
+            </label>
+          </div>
+          <div><span class="tv-link" data-open="src">Открыть исходник</span></div>
+          <div>${linksHtml}</div>
+        `;
+
+        box.querySelector('[data-open="src"]').onclick = () => {
+          const firstDb = joinArchivePath(cfg.vaultDir, e.stemMatches[0].path, e.stemMatches[0].name);
+          openComparePair(e.srcPath, firstDb);
+        };
+        box.querySelectorAll('[data-db-idx]').forEach((el) => {
+          const r = e.stemMatches[Number(el.dataset.dbIdx)];
           const dbFull = joinArchivePath(cfg.vaultDir, r.path, r.name);
-          const row = document.createElement('div');
-          row.className = 'tv-dup-item';
-          row.innerHTML = `
-            <div>⚠️ <b>Совпадение имени:</b> ${esc(e.origName)} (${api.format.formatSize(e.size)} vs в БД ${api.format.formatSize(r.size)})</div>
-            <div><span class="tv-link" data-open="src">Открыть исходник</span> · <span class="tv-link" data-open="db">В архиве: ${esc((r.path || '') + r.name)}</span></div>
-          `;
-          row.querySelector('[data-open="src"]').onclick = () => openComparePair(e.srcPath, dbFull);
-          row.querySelector('[data-open="db"]').onclick = () => openComparePair(dbFull, e.srcPath);
-          dupsBox.appendChild(row);
+          el.onclick = () => openComparePair(dbFull, e.srcPath);
         });
+
+        box.querySelector('.tv-dup-skip').onchange = (ev) => {
+          e.skipSelected = ev.target.checked;
+          rowEls.get(e)?.classList.toggle('skipped', e.skipSelected);
+          updateSubmitBtn();
+        };
+
+        dupsBox.appendChild(box);
       });
 
       body.appendChild(dupsBox);
     }
 
+    // 2. Дерево папок
     const dirBlock = document.createElement('div');
     dirBlock.className = 'tv-block';
     dirBlock.innerHTML = `<div class="tv-block-title">Целевая папка (${esc(cfg.vaultDir)})</div>`;
@@ -329,22 +395,51 @@ export async function init(api) {
     updateAutoTagsHint('');
     body.appendChild(dirBlock);
 
+    // 3. Общие теги + тумблер Сжимать в AVIF
     const tagsBlock = document.createElement('div');
     tagsBlock.className = 'tv-block';
-    tagsBlock.innerHTML = `<div class="tv-block-title">Общие теги</div>`;
+    tagsBlock.innerHTML = `<div class="tv-block-title">Общие теги и сжатие</div>`;
+
     const commonTagsInput = document.createElement('input');
     commonTagsInput.className = 'input';
     commonTagsInput.placeholder = 'Теги через пробел...';
-    tagsBlock.append(commonTagsInput, autoTagsHint);
+
+    const avifToggleRow = document.createElement('label');
+    avifToggleRow.style.cssText = 'display:flex;align-items:center;gap:8px;font-size:13px;margin-top:2px;cursor:pointer';
+    const avifCb = document.createElement('input');
+    avifCb.type = 'checkbox';
+    avifCb.checked = Boolean(cfg.compressAvif);
+    avifCb.onchange = async () => {
+      cfg = { ...cfg, compressAvif: avifCb.checked };
+      await api.settings.savePluginConfig('to_vault', cfg);
+      updateExtBadges();
+    };
+    const avifLbl = document.createElement('span');
+    avifLbl.textContent = `Сжимать в AVIF (качество ${cfg.avifQuality})`;
+    avifToggleRow.append(avifCb, avifLbl);
+
+    tagsBlock.append(commonTagsInput, autoTagsHint, avifToggleRow);
     body.appendChild(tagsBlock);
 
+    // 4. Список файлов (без миниатюр)
     const filesBlock = document.createElement('div');
     filesBlock.className = 'tv-block';
     filesBlock.innerHTML = `<div class="tv-block-title">Файлы</div>`;
 
+    const extBadges = [];
+    function updateExtBadges() {
+      const useAvif = avifCb.checked;
+      extBadges.forEach(({ entry, badge }) => {
+        if (!badge) return;
+        const targetExt = useAvif && AVIF_CONVERT_EXTS.has(entry.ext) ? 'avif' : entry.ext;
+        badge.textContent = `.${targetExt}`;
+      });
+    }
+
     entries.forEach((entry) => {
       const row = document.createElement('div');
-      row.className = 'tv-file-row' + (entry.skipDuplicate ? ' skipped' : '');
+      row.className = 'tv-file-row';
+      rowEls.set(entry, row);
 
       const nameWrap = document.createElement('div');
       nameWrap.className = 'tv-name-wrap';
@@ -352,22 +447,22 @@ export async function init(api) {
       const nameInput = document.createElement('input');
       nameInput.className = 'input';
       nameInput.value = entry.editStem;
-      nameInput.disabled = entry.skipDuplicate;
       nameInput.oninput = (ev) => { entry.editStem = ev.target.value; };
       nameWrap.appendChild(nameInput);
 
+      let extBadge = null;
       if (entry.ext) {
-        const extBadge = document.createElement('span');
+        extBadge = document.createElement('span');
         extBadge.className = 'tv-ext-badge';
-        extBadge.textContent = `.${entry.ext}`;
         nameWrap.appendChild(extBadge);
       }
+      extBadges.push({ entry, badge: extBadge });
 
       const meta = document.createElement('div');
       meta.className = 'tv-file-meta';
       meta.innerHTML = `
         <span>${api.format.formatSize(entry.size)} · ${entry.createdStr}</span>
-        <span>${entry.skipDuplicate ? 'Пропущен (дубль)' : (entry.gpsTag || '+ инд. теги')}</span>
+        <span>${entry.gpsTag || '+ инд. теги'}</span>
       `;
 
       const indivInput = document.createElement('input');
@@ -376,28 +471,18 @@ export async function init(api) {
       indivInput.style.display = 'none';
       indivInput.oninput = (ev) => { entry.indivTags = ev.target.value; };
 
-      if (!entry.skipDuplicate) {
-        meta.onclick = () => {
-          const open = indivInput.style.display === 'none';
-          indivInput.style.display = open ? 'block' : 'none';
-          if (open) indivInput.focus();
-        };
-      }
+      meta.onclick = () => {
+        const open = indivInput.style.display === 'none';
+        indivInput.style.display = open ? 'block' : 'none';
+        if (open) indivInput.focus();
+      };
 
       row.append(nameWrap, meta, indivInput);
       filesBlock.appendChild(row);
     });
+    updateExtBadges();
+    updateSubmitBtn();
     body.appendChild(filesBlock);
-
-    const activeCount = entries.filter((e) => !e.skipDuplicate).length;
-    const footer = document.createElement('div');
-    footer.className = 'tv-footer';
-    const submitBtn = document.createElement('button');
-    submitBtn.className = 'btn primary btn-save-center';
-    submitBtn.style.marginTop = '0';
-    submitBtn.textContent = activeCount > 0 ? `Перенести в Vault (${activeCount})` : 'Нет новых файлов для переноса';
-    submitBtn.disabled = activeCount === 0;
-    footer.appendChild(submitBtn);
 
     overlay.append(header, body, footer);
     document.body.appendChild(overlay);
@@ -423,7 +508,7 @@ export async function init(api) {
       }
 
       submitBtn.disabled = true;
-      submitBtn.textContent = 'Перенос...';
+      const useAvif = avifCb.checked;
 
       try {
         const stats = await executeTransfer({
@@ -431,7 +516,8 @@ export async function init(api) {
           targetDir,
           relPath,
           commonTags: commonTagsInput.value,
-          tableCols
+          tableCols,
+          useAvif
         });
         close();
         showSummaryModal(stats);
@@ -440,95 +526,169 @@ export async function init(api) {
         if (curPath) await api.browser.loadDir(curPath);
       } catch (err) {
         api.native.call('system.toast', { text: 'Ошибка переноса: ' + err.message });
-        submitBtn.disabled = false;
-        submitBtn.textContent = `Перенести в Vault (${activeCount})`;
+        updateSubmitBtn();
       }
     };
   }
 
-  async function executeTransfer({ entries, targetDir, relPath, commonTags, tableCols }) {
+  async function resolveUniqueDest(targetDir, stem, ext, origSize) {
+    let idx = 0;
+    while (true) {
+      const name = idx === 0
+        ? (ext ? `${stem}.${ext}` : stem)
+        : (ext ? `${stem}_${idx}.${ext}` : `${stem}_${idx}`);
+      const fullPath = `${targetDir}/${name}`;
+      const st = await api.native.call('fs.stat', { path: fullPath });
+      if (!st.exists) return { skippedDisk: false, fileName: name, destPath: fullPath, renamed: idx > 0 };
+      if (idx === 0 && origSize !== null && Number(st.size) === Number(origSize)) {
+        return { skippedDisk: true, fileName: name, destPath: fullPath };
+      }
+      idx++;
+    }
+  }
+
+  async function executeTransfer({ entries, targetDir, relPath, commonTags, tableCols, useAvif }) {
+    const activeEntries = entries.filter((e) => !e.skipSelected);
+    const spinner = createSpinnerModal(
+      useAvif ? 'Кодирование AVIF и перенос...' : 'Перенос файлов...',
+      activeEntries.length,
+      null
+    );
+
     let moved = 0;
-    let skippedDb = 0;
+    let skippedUser = entries.length - activeEntries.length;
     let skippedDisk = 0;
+    let avifCount = 0;
+    let totalOrigBytes = 0;
+    let totalFinalBytes = 0;
     const movedNames = [];
     const notes = [];
-    const movedPaths = [];
+    const scanPaths = [];
     const folderTags = relPath.replace(/\//g, ' ');
     const addedStr = formatSqlDate(Date.now());
 
-    for (const entry of entries) {
-      if (entry.skipDuplicate) {
-        skippedDb++;
-        continue;
-      }
+    try {
+      for (let i = 0; i < activeEntries.length; i++) {
+        const entry = activeEntries[i];
+        spinner.setCounter(`${i + 1} / ${activeEntries.length}`);
 
-      const stem = (entry.editStem || '').trim() || getStemAndExt(entry.origName).stem;
-      let targetName = entry.ext ? `${stem}.${entry.ext}` : stem;
-      let destPath = `${targetDir}/${targetName}`;
+        const stem = (entry.editStem || '').trim() || getStemAndExt(entry.origName).stem;
+        let finalName = '';
+        let finalPath = '';
+        let finalSize = entry.size;
+        let extraAutoTag = '';
+        let wasConverted = false;
 
-      const existSt = await api.native.call('fs.stat', { path: destPath });
-      if (existSt.exists) {
-        if (Number(existSt.size) === Number(entry.size)) {
-          skippedDisk++;
-          notes.push(`Пропущен (есть на диске с тем же размером): ${targetName}`);
-          continue;
-        }
-        let i = 1;
-        while (true) {
-          const alt = entry.ext ? `${stem}_${i}.${entry.ext}` : `${stem}_${i}`;
-          const altPath = `${targetDir}/${alt}`;
-          const st2 = await api.native.call('fs.stat', { path: altPath });
-          if (!st2.exists) {
-            targetName = alt;
-            destPath = altPath;
-            notes.push(`Переименован при конфликте имени: ${targetName}`);
-            break;
+        if (useAvif && AVIF_CONVERT_EXTS.has(entry.ext)) {
+          const avifTarget = await resolveUniqueDest(targetDir, stem, 'avif', null);
+          const conv = await api.native.call('media.convertToAvif', {
+            srcPath: entry.srcPath,
+            destPath: avifTarget.destPath,
+            quality: cfg.avifQuality,
+            maxRatio: 0.90
+          });
+
+          if (conv.converted) {
+            wasConverted = true;
+            avifCount++;
+            finalName = avifTarget.fileName;
+            finalPath = conv.destPath;
+            finalSize = conv.avifSize;
+            totalOrigBytes += entry.size;
+            totalFinalBytes += finalSize;
+            if (avifTarget.renamed) notes.push(`Переименован: ${finalName}`);
+          } else {
+            if (conv.reason === 'limit') {
+              extraAutoTag = conv.tag || 'avif_limit';
+              notes.push(`Лимит AVIF (перенесён оригинал, тег ${extraAutoTag}): ${entry.origName}`);
+            } else if (conv.reason === 'ratio') {
+              notes.push(`AVIF > 90% (перенесён оригинал): ${entry.origName}`);
+            } else if (conv.reason === 'animated') {
+              notes.push(`Анимация (перенесён оригинал): ${entry.origName}`);
+            } else if (conv.error) {
+              notes.push(`${conv.error} (перенесён оригинал): ${entry.origName}`);
+            }
           }
-          i++;
         }
+
+        if (!wasConverted) {
+          const origTarget = await resolveUniqueDest(targetDir, stem, entry.ext, entry.size);
+          if (origTarget.skippedDisk) {
+            skippedDisk++;
+            notes.push(`Пропущен (есть на диске с тем же размером): ${origTarget.fileName}`);
+            continue;
+          }
+          if (origTarget.renamed) notes.push(`Переименован при конфликте: ${origTarget.fileName}`);
+
+          await api.native.call('fs.move', { from: entry.srcPath, to: origTarget.destPath, overwrite: false });
+          finalName = origTarget.fileName;
+          finalPath = origTarget.destPath;
+          finalSize = entry.size;
+        }
+
+        let tagsStr = prepareTags(`${commonTags} ${folderTags} ${entry.indivTags} ${extraAutoTag}`);
+        if (entry.gpsTag) {
+          tagsStr = tagsStr ? `${tagsStr} ${entry.gpsTag}` : entry.gpsTag;
+        }
+
+        const dbRelPath = relPath ? `${relPath}/` : '';
+        const cols = ['name', 'path', 'size', 'created', 'changed', 'added', 'tags'];
+        const vals = [finalName, dbRelPath, finalSize, entry.createdStr, entry.changedStr, addedStr, tagsStr];
+
+        if (tableCols.has('old_file_name')) { cols.push('old_file_name'); vals.push(''); }
+        if (tableCols.has('title')) { cols.push('title'); vals.push(''); }
+        if (tableCols.has('upd_at')) { cols.push('upd_at'); vals.push(addedStr); }
+
+        await api.native.call('db.execute', {
+          alias: DB_ALIAS,
+          sql: `INSERT INTO archivarius (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`,
+          params: vals
+        });
+
+        if (wasConverted) {
+          await api.native.call('fs.delete', { path: entry.srcPath, recursive: false });
+        }
+
+        scanPaths.push(finalPath, entry.srcPath);
+        movedNames.push(finalName);
+        moved++;
       }
-
-      await api.native.call('fs.move', { from: entry.srcPath, to: destPath, overwrite: false });
-      movedPaths.push(destPath);
-      movedNames.push(targetName);
-
-      let tagsStr = prepareTags(`${commonTags} ${folderTags} ${entry.indivTags}`);
-      if (entry.gpsTag) {
-        tagsStr = tagsStr ? `${tagsStr} ${entry.gpsTag}` : entry.gpsTag;
-      }
-
-      const dbRelPath = relPath ? `${relPath}/` : '';
-      const cols = ['name', 'path', 'size', 'created', 'changed', 'added', 'tags'];
-      const vals = [targetName, dbRelPath, entry.size, entry.createdStr, entry.changedStr, addedStr, tagsStr];
-
-      if (tableCols.has('old_file_name')) { cols.push('old_file_name'); vals.push(''); }
-      if (tableCols.has('title')) { cols.push('title'); vals.push(''); }
-      if (tableCols.has('upd_at')) { cols.push('upd_at'); vals.push(addedStr); }
-
-      await api.native.call('db.execute', {
-        alias: DB_ALIAS,
-        sql: `INSERT INTO archivarius (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`,
-        params: vals
-      });
-      moved++;
+    } finally {
+      spinner.close();
     }
 
-    if (movedPaths.length > 0) {
-      await api.native.call('fs.mediaScan', { paths: movedPaths });
+    if (scanPaths.length > 0) {
+      await api.native.call('fs.mediaScan', { paths: scanPaths });
     }
 
-    return { moved, skippedDb, skippedDisk, relPath, movedNames, notes };
+    return {
+      moved,
+      skippedUser,
+      skippedDisk,
+      avifCount,
+      totalOrigBytes,
+      totalFinalBytes,
+      relPath,
+      movedNames,
+      notes
+    };
   }
 
-  function showSummaryModal({ moved, skippedDb, skippedDisk, relPath, movedNames, notes }) {
+  function showSummaryModal({ moved, skippedUser, skippedDisk, avifCount, totalOrigBytes, totalFinalBytes, relPath, movedNames, notes }) {
     closeSummaryFn?.();
     const backdrop = document.createElement('div');
     backdrop.className = 'modal-backdrop';
     const card = document.createElement('div');
     card.className = 'modal-card';
 
+    let savingsHtml = '';
+    if (avifCount > 0 && totalOrigBytes > 0) {
+      const pct = Math.round((1 - totalFinalBytes / totalOrigBytes) * 100);
+      savingsHtml = `<div>Сжато AVIF (${avifCount}): <b>${api.format.formatSize(totalOrigBytes)} → ${api.format.formatSize(totalFinalBytes)}</b> (${pct >= 0 ? '-' + pct : '+' + (-pct)}%)</div>`;
+    }
+
     const skippedHtml = [
-      skippedDb > 0 ? `<div>Пропущено (дубли в БД): <b>${skippedDb}</b></div>` : '',
+      skippedUser > 0 ? `<div>Пропущено вручную: <b>${skippedUser}</b></div>` : '',
       skippedDisk > 0 ? `<div>Пропущено (есть на диске): <b>${skippedDisk}</b></div>` : ''
     ].filter(Boolean).join('');
 
@@ -547,6 +707,7 @@ export async function init(api) {
       </div>
       <div class="modal-body">
         <div>Папка: <b>${esc(relPath || '/')}</b></div>
+        ${savingsHtml}
         ${filesHtml}
         ${skippedHtml}
         ${notesHtml}
@@ -584,10 +745,8 @@ export async function init(api) {
     if (!ctx.handled && closeSummaryFn) {
       closeSummaryFn();
       ctx.handled = true;
+      return;
     }
-  }, 90);
-
-  api.events.on('system:back', (ctx) => {
     if (!ctx.handled && closeOverlayFn) {
       closeOverlayFn();
       ctx.handled = true;

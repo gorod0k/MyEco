@@ -28,6 +28,7 @@ class NativeBridge(
     private val fsHelper: FsHelper,
     private val notifyHelper: NotificationHelper,
     private val intentHelper: IntentHelper,
+    private val avifHelper: AvifHelper,
     private val uiActions: UiActions
 ) {
     interface UiActions {
@@ -180,6 +181,12 @@ class NativeBridge(
             "db.listOpen" -> JSONObject().put("databases", dbManager.listOpen())
 
             "media.getExif" -> getExif(params.getString("path"))
+            "media.convertToAvif" -> avifHelper.convertToAvif(
+                srcPath = params.getString("srcPath"),
+                destPath = params.getString("destPath"),
+                quality = params.optInt("quality", 75),
+                maxRatio = params.optDouble("maxRatio", 0.90)
+            )
 
             "notify.hasPermission" -> JSONObject().put("granted", notifyHelper.hasPermission())
             "notify.requestPermission" -> notifyHelper.requestPermission(activity)

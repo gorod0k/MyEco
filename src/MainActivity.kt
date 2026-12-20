@@ -71,6 +71,7 @@ class MainActivity : Activity(), NativeBridge.UiActions {
     private lateinit var fsHelper: FsHelper
     private lateinit var notifyHelper: NotificationHelper
     private lateinit var intentHelper: IntentHelper
+    private lateinit var avifHelper: AvifHelper
     private val dbManager = DbManager()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
@@ -190,6 +191,7 @@ class MainActivity : Activity(), NativeBridge.UiActions {
         fsHelper = FsHelper(this)
         notifyHelper = NotificationHelper(this)
         intentHelper = IntentHelper(this)
+        avifHelper = AvifHelper(this)
         virtualServer = VirtualServer(
             configProvider = { configManager.load() },
             logger = { lvl, msg -> log(lvl, msg) }
@@ -554,7 +556,7 @@ class MainActivity : Activity(), NativeBridge.UiActions {
         applyDarkModeInternal(wv, webViewDarkMode[tabKey] == true)
 
         val bridge = NativeBridge(
-            this, wv, tabKey, scope, configManager, dbManager, fsHelper, notifyHelper, intentHelper, this
+            this, wv, tabKey, scope, configManager, dbManager, fsHelper, notifyHelper, intentHelper, avifHelper, this
         )
         wv.addJavascriptInterface(bridge, "__MyEcoRaw")
 
