@@ -175,6 +175,62 @@ export async function init(api) {
     }
   }
 
+  function formatSqlDate(ms) {
+    const d = new Date(ms);
+    const p = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+  }
+
+  async function markVaultSourcesAsPanoDeleted(vaultPaths) {
+    if (!vaultPaths.length || !api.vault) return;
+    try {
+      const tableCols = await api.vault.openDb();
+      const vRoot = api.vault.getConfig().vaultDir.replace(/\/+$/, '');
+      const updStr = formatSqlDate(Date.now());
+      const hasUpdAt = tableCols.has('upd_at');
+      const tagsToAdd = ['панорама', 'склеил', 'del'];
+
+      for (const sPath of vaultPaths) {
+        const rel = sPath.slice(vRoot.length).replace(/^\/+/, '');
+        const parts = rel.split('/');
+        const fileName = parts.pop();
+        const relDir = parts.join('/');
+        const cands = api.vault.getPathCandidates(relDir);
+        const ph = cands.map(() => '?').join(',');
+
+        const res = await api.native.call('db.query', {
+          alias: 'archivarius',
+          sql: `SELECT id, tags FROM archivarius WHERE name = ? AND path IN (${ph})`,
+          params: [fileName, ...cands]
+        });
+
+        for (const row of res.rows || []) {
+          const curTags = String(row.tags || '').split(/\s+/).map((s) => s.trim()).filter(Boolean);
+          for (const t of tagsToAdd) {
+            if (!curTags.some((x) => x.toLowerCase() === t)) curTags.push(t);
+          }
+          const nextTags = curTags.join(' ');
+          if (hasUpdAt) {
+            await api.native.call('db.execute', {
+              alias: 'archivarius',
+              sql: 'UPDATE archivarius SET tags = ?, upd_at = ? WHERE id = ?',
+              params: [nextTags, updStr, row.id]
+            });
+          } else {
+            await api.native.call('db.execute', {
+              alias: 'archivarius',
+              sql: 'UPDATE archivarius SET tags = ? WHERE id = ?',
+              params: [nextTags, row.id]
+            });
+          }
+        }
+      }
+    } catch (err) {
+      console.error('Bimostitch Vault DB update error:', err);
+      api.native.call('system.toast', { text: 'Ошибка обновления тегов в БД: ' + err.message });
+    }
+  }
+
   async function applyPanoramaPostProcess(job, panoFile) {
     const stable = await waitStableFile(panoFile.path);
     if (!stable) throw new Error('Файл панорамы ещё записывается или недоступен');
@@ -195,6 +251,7 @@ export async function init(api) {
     }
 
     const movedSources = [];
+    const movedVaultSrcs = [];
     for (const src of job.sourcePaths) {
       const ex = await api.native.call('fs.exists', { path: src });
       if (!ex.exists) continue;
@@ -203,8 +260,10 @@ export async function init(api) {
       const trashPath = await uniqueDestPath(job.trashDir, baseName(src));
       await api.native.call('fs.move', { from: src, to: trashPath, overwrite: false });
       movedSources.push(trashPath);
+      if (api.vault?.isInsideVault(src)) movedVaultSrcs.push(src);
     }
 
+    await markVaultSourcesAsPanoDeleted(movedVaultSrcs);
     await api.native.call('fs.mediaScan', { paths: [newPanoPath, ...movedSources] });
     setPending(null);
 
