@@ -29,6 +29,7 @@ class NativeBridge(
     private val notifyHelper: NotificationHelper,
     private val intentHelper: IntentHelper,
     private val avifHelper: AvifHelper,
+    private val httpHelper: HttpHelper,
     private val uiActions: UiActions
 ) {
     interface UiActions {
@@ -200,6 +201,9 @@ class NativeBridge(
 
             "intent.start" -> intentHelper.startIntent(params)
             "intent.queryApps" -> intentHelper.queryApps(params)
+            "http.request" -> httpHelper.request(params)
+            "http.download" -> httpHelper.download(params)
+
             "intent.isInstalled" -> JSONObject().put("installed", intentHelper.isInstalled(params.getString("packageName")))
 
             "webview.open" -> {
