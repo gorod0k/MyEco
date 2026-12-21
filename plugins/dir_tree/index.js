@@ -130,6 +130,26 @@ export async function init(api) {
     await writeCacheFile(all);
   }
 
+  async function removePathFromCache(rootPath, relPath) {
+    const cleanRoot = rootPath.replace(/\/+$/, '');
+    const cleanRel = relPath.replace(/^\/+|\/+$/g, '');
+    if (!cleanRel) return;
+    const tree = await loadTree(cleanRoot, false);
+    const parts = cleanRel.split('/');
+    const targetName = parts.pop();
+    let cur = tree;
+    for (const part of parts) {
+      const child = cur.children.find((c) => c.name === part);
+      if (!child) return;
+      cur = child;
+    }
+    cur.children = cur.children.filter((c) => c.name !== targetName);
+    memCache.set(cleanRoot, tree);
+    const all = await readCacheFile();
+    all[cleanRoot] = tree;
+    await writeCacheFile(all);
+  }
+
   function createWidget({ rootPath, initialPath = '', onPathChange }) {
     const wrap = document.createElement('div');
     wrap.className = 'dt-wrap';
@@ -306,5 +326,5 @@ export async function init(api) {
     };
   }
 
-  api.dirTree = { loadTree, addPathToCache, createWidget };
+  api.dirTree = { loadTree, addPathToCache, removePathFromCache, createWidget };
 }

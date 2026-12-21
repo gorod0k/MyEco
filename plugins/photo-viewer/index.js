@@ -77,7 +77,7 @@ export async function init(api) {
   function openViewer(file, files) {
     closeViewer();
 
-    const list = files && files.length ? files : [file];
+    let list = files && files.length ? [...files] : [file];
     let index = Math.max(0, list.findIndex((f) => f.path === file.path));
 
     const root = document.createElement('div');
@@ -204,7 +204,16 @@ export async function init(api) {
 
     const activeApi = {
       close: closeViewer,
-      getCurrentFile: () => list[index]
+      getCurrentFile: () => list[index],
+      removeCurrent: () => {
+        list.splice(index, 1);
+        if (list.length === 0) {
+          closeViewer();
+          return;
+        }
+        if (index >= list.length) index = list.length - 1;
+        showAt(index);
+      }
     };
 
     active = {
@@ -227,6 +236,10 @@ export async function init(api) {
   }
 
   api.viewer = { open: openViewer, close: closeViewer };
+
+  api.events.on('screen:changed', ({ to }) => {
+    if (to !== 'browser') closeViewer();
+  });
 
   if (api.browser) {
     api.browser.registerFileHandler(SUPPORTED_EXTS, (file, ctx) => {

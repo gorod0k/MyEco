@@ -219,3 +219,9 @@ button, input, select {
   overflow-y: auto;
   color: var(--text);
 }
+
+.btn.danger {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: #fff;
+}

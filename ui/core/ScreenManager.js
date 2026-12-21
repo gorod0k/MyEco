@@ -1,7 +1,8 @@
 export class ScreenManager {
-  constructor(hostEl, native) {
+  constructor(hostEl, native, events) {
     this.hostEl = hostEl;
     this.native = native;
+    this.events = events;
     this.screens = new Map();
     this.actions = new Map();
     this.activeId = null;
@@ -69,7 +70,10 @@ export class ScreenManager {
     const next = this.screens.get(id);
     if (!next) return;
 
+    const prevId = this.activeId;
+
     if (next.kind === 'webview') {
+      this.events?.emit('screen:changed', { from: prevId, to: id, kind: 'webview' });
       this.native.call('webview.open', {
         id: next.id,
         url: next.url,
@@ -85,6 +89,8 @@ export class ScreenManager {
       this.native.call('system.setActiveMenuId', { activeId: id });
       return;
     }
+
+    this.events?.emit('screen:changed', { from: prevId, to: id, kind: 'screen' });
 
     if (pushHistory && this.activeId) {
       if (this.history[this.history.length - 1] !== this.activeId) {

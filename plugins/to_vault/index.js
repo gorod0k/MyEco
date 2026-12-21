@@ -1,4 +1,4 @@
-export const order = 30;
+export const order = 8;
 
 const IMAGE_EXTS = new Set(['jpg', 'jpeg', 'png', 'webp', 'gif', 'svg', 'avif', 'bmp', 'heic', 'heif']);
 const EXIF_EXTS = new Set(['jpg', 'jpeg', 'heic', 'heif', 'webp', 'png']);
@@ -8,6 +8,7 @@ const DB_ALIAS = 'archivarius';
 const DEFAULTS = {
   vaultDir: '/sdcard/ARHIVARIUS/DATA',
   dbPath: '/sdcard/MyEco/data/archivarius.db',
+  vaultTrashDir: '/sdcard/MyEco/vault_trash',
   compressAvif: true,
   avifQuality: 75
 };
@@ -24,6 +25,10 @@ function ensureCss() {
 
 function VAULT_SVG() {
   return `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:block"><path d="M21 8v13H3V8"/><path d="M1 3h22v5H1z"/><path d="M10 12h4"/></svg>`;
+}
+
+function TRASH_SVG() {
+  return `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:block"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>`;
 }
 
 function getStemAndExt(filename) {
@@ -91,10 +96,144 @@ export async function init(api) {
   let cfg = await api.settings.loadPluginConfig('to_vault', DEFAULTS);
   cfg.avifQuality = Math.min(100, Math.max(1, Number(cfg.avifQuality) || 75));
   cfg.compressAvif = cfg.compressAvif !== false;
+  cfg.vaultTrashDir = (cfg.vaultTrashDir || DEFAULTS.vaultTrashDir).replace(/\/+$/, '');
 
   let closeOverlayFn = null;
   let closeSummaryFn = null;
   let cancelLoadFn = null;
+
+  function isInsideVault(p) {
+    if (!p || !cfg.vaultDir) return false;
+    const cleanV = cfg.vaultDir.replace(/\/+$/, '');
+    const cleanP = String(p).replace(/\/+$/, '');
+    return cleanP === cleanV || cleanP.startsWith(cleanV + '/');
+  }
+
+  function getPathCandidates(relDir) {
+    if (!relDir) return ['', '/'];
+    return [`${relDir}/`, `/${relDir}/`, relDir];
+  }
+
+  async function openDb() {
+    const ex = await api.native.call('fs.exists', { path: cfg.dbPath });
+    if (!ex.exists) throw new Error(`БД не найдена: ${cfg.dbPath}`);
+    await api.native.call('db.open', { alias: DB_ALIAS, path: cfg.dbPath });
+    const schema = await api.native.call('db.query', {
+      alias: DB_ALIAS,
+      sql: 'PRAGMA table_info(archivarius)'
+    });
+    const cols = new Set((schema.rows || []).map((r) => r.name));
+    if (!cols.size) throw new Error('Таблица archivarius не найдена в БД');
+    return cols;
+  }
+
+  async function resolveUniqueDest(targetDir, stem, ext, origSize) {
+    let idx = 0;
+    while (true) {
+      const name = idx === 0
+        ? (ext ? `${stem}.${ext}` : stem)
+        : (ext ? `${stem}_${idx}.${ext}` : `${stem}_${idx}`);
+      const fullPath = `${targetDir}/${name}`;
+      const st = await api.native.call('fs.stat', { path: fullPath });
+      if (!st.exists) return { skippedDisk: false, fileName: name, destPath: fullPath, renamed: idx > 0 };
+      if (idx === 0 && origSize !== null && Number(st.size) === Number(origSize)) {
+        return { skippedDisk: true, fileName: name, destPath: fullPath };
+      }
+      idx++;
+    }
+  }
+
+  async function moveToVaultTrash(paths) {
+    const vaultPaths = (paths || []).filter((p) => isInsideVault(p));
+    if (vaultPaths.length === 0) return null;
+
+    if (!cfg.vaultTrashDir) {
+      api.native.call('system.toast', { text: 'Укажите папку корзины в Настройках → To Vault' });
+      return null;
+    }
+
+    const previewNames = vaultPaths.slice(0, 5).map((p) => p.split('/').pop()).join('\n')
+      + (vaultPaths.length > 5 ? `\n... и ещё ${vaultPaths.length - 5}` : '');
+    const ok = await api.ui.confirm({
+      title: `Удалить ${vaultPaths.length} ${pluralFiles(vaultPaths.length)} в корзину?`,
+      text: previewNames,
+      okText: 'В корзину',
+      danger: true
+    });
+    if (!ok) return null;
+
+    let tableCols = null;
+    try {
+      tableCols = await openDb();
+    } catch (err) {
+      api.native.call('system.toast', { text: 'БД: ' + err.message });
+      return null;
+    }
+
+    const cleanVault = cfg.vaultDir.replace(/\/+$/, '');
+    const cleanTrash = cfg.vaultTrashDir.replace(/\/+$/, '');
+    const updStr = formatSqlDate(Date.now());
+    const scanPaths = [];
+    const movedPaths = [];
+
+    for (const srcPath of vaultPaths) {
+      const rel = srcPath.slice(cleanVault.length).replace(/^\/+/, '');
+      const parts = rel.split('/');
+      const fileName = parts.pop();
+      const relDir = parts.join('/');
+
+      const destDir = relDir ? `${cleanTrash}/${relDir}` : cleanTrash;
+      await api.native.call('fs.mkdir', { path: destDir });
+
+      const { stem, ext } = getStemAndExt(fileName);
+      const unique = await resolveUniqueDest(destDir, stem, ext, null);
+      await api.native.call('fs.move', { from: srcPath, to: unique.destPath, overwrite: false });
+
+      movedPaths.push(srcPath);
+      scanPaths.push(srcPath, unique.destPath);
+
+      const pathCands = getPathCandidates(relDir);
+      const placeholders = pathCands.map(() => '?').join(',');
+      const res = await api.native.call('db.query', {
+        alias: DB_ALIAS,
+        sql: `SELECT id, tags FROM archivarius WHERE name = ? AND path IN (${placeholders})`,
+        params: [fileName, ...pathCands]
+      });
+
+      for (const row of res.rows || []) {
+        const curTags = String(row.tags || '').split(/\s+/).map((s) => s.trim()).filter(Boolean);
+        if (!curTags.some((t) => t.toLowerCase() === 'del')) curTags.push('del');
+        const nextTags = curTags.join(' ');
+        if (tableCols.has('upd_at')) {
+          await api.native.call('db.execute', {
+            alias: DB_ALIAS,
+            sql: 'UPDATE archivarius SET tags = ?, upd_at = ? WHERE id = ?',
+            params: [nextTags, updStr, row.id]
+          });
+        } else {
+          await api.native.call('db.execute', {
+            alias: DB_ALIAS,
+            sql: 'UPDATE archivarius SET tags = ? WHERE id = ?',
+            params: [nextTags, row.id]
+          });
+        }
+      }
+    }
+
+    if (scanPaths.length > 0) {
+      await api.native.call('fs.mediaScan', { paths: scanPaths });
+    }
+    api.native.call('system.toast', { text: `В корзину перемещено: ${movedPaths.length}` });
+    return { movedCount: movedPaths.length, movedPaths };
+  }
+
+  api.vault = {
+    getConfig: () => ({ ...cfg }),
+    isInsideVault,
+    getPathCandidates,
+    openDb,
+    moveToVaultTrash
+  };
 
   api.settings.registerSection({
     id: 'to_vault',
@@ -110,6 +249,8 @@ export async function init(api) {
         <input class="input" id="tv-vault-dir" value="${esc(cfg.vaultDir)}">
         <div class="field-label">База данных SQLite (archivarius) ${dSt.exists ? '✓' : '⚠ НЕ НАЙДЕНА'}</div>
         <input class="input" id="tv-db-path" value="${esc(cfg.dbPath)}">
+        <div class="field-label">Корзина для файлов из Vault (vaultTrashDir)</div>
+        <input class="input" id="tv-trash-dir" value="${esc(cfg.vaultTrashDir)}">
         <div class="field-label">Качество сжатия AVIF (1–100, по умолч. 75)</div>
         <input class="input" id="tv-avif-q" type="number" min="1" max="100" value="${Number(cfg.avifQuality) || 75}">
         <button class="btn primary btn-save-center" id="tv-save-cfg">Сохранить настройки To Vault</button>
@@ -120,6 +261,7 @@ export async function init(api) {
           ...cfg,
           vaultDir: el.querySelector('#tv-vault-dir').value.trim().replace(/\/+$/, ''),
           dbPath: el.querySelector('#tv-db-path').value.trim(),
+          vaultTrashDir: el.querySelector('#tv-trash-dir').value.trim().replace(/\/+$/, ''),
           avifQuality: q
         };
         await api.settings.savePluginConfig('to_vault', next);
@@ -128,19 +270,6 @@ export async function init(api) {
       };
     }
   });
-
-  async function openDb() {
-    const ex = await api.native.call('fs.exists', { path: cfg.dbPath });
-    if (!ex.exists) throw new Error(`БД не найдена: ${cfg.dbPath}`);
-    await api.native.call('db.open', { alias: DB_ALIAS, path: cfg.dbPath });
-    const schema = await api.native.call('db.query', {
-      alias: DB_ALIAS,
-      sql: 'PRAGMA table_info(archivarius)'
-    });
-    const cols = new Set((schema.rows || []).map((r) => r.name));
-    if (!cols.size) throw new Error('Таблица archivarius не найдена в БД');
-    return cols;
-  }
 
   function openComparePair(clickedPath, otherPath) {
     const toObj = (p) => ({ name: p.split('/').pop() || p, path: p });
@@ -174,10 +303,6 @@ export async function init(api) {
     return {
       setCounter: (txt) => {
         const el = loadBackdrop.querySelector('#tv-spin-counter');
-        if (el) el.textContent = txt;
-      },
-      setTitle: (txt) => {
-        const el = loadBackdrop.querySelector('#tv-spin-title');
         if (el) el.textContent = txt;
       },
       close: () => loadBackdrop.remove()
@@ -243,7 +368,6 @@ export async function init(api) {
           if (lon !== 0 || lat !== 0) gpsTag = `@gps:(${lon},${lat})`;
         }
 
-        // Проверка дублей по имени БЕЗ расширения (без проверки размера)
         const dupRes = await api.native.call('db.query', {
           alias: DB_ALIAS,
           sql: `SELECT id, name, path, size FROM archivarius
@@ -268,7 +392,7 @@ export async function init(api) {
           changedStr,
           gpsTag,
           indivTags: '',
-          skipSelected: false, // пользователь решает сам
+          skipSelected: false,
           stemMatches
         });
       }
@@ -310,7 +434,6 @@ export async function init(api) {
       submitBtn.textContent = activeCount > 0 ? `Перенести в Vault (${activeCount})` : 'Нет выбранных файлов';
     }
 
-    // 1. Блок предупреждений о возможных дублях (по имени без расширения)
     const dupItems = entries.filter((e) => e.stemMatches.length > 0);
     const rowEls = new Map();
 
@@ -361,7 +484,6 @@ export async function init(api) {
       body.appendChild(dupsBox);
     }
 
-    // 2. Дерево папок
     const dirBlock = document.createElement('div');
     dirBlock.className = 'tv-block';
     dirBlock.innerHTML = `<div class="tv-block-title">Целевая папка (${esc(cfg.vaultDir)})</div>`;
@@ -395,7 +517,6 @@ export async function init(api) {
     updateAutoTagsHint('');
     body.appendChild(dirBlock);
 
-    // 3. Общие теги + тумблер Сжимать в AVIF
     const tagsBlock = document.createElement('div');
     tagsBlock.className = 'tv-block';
     tagsBlock.innerHTML = `<div class="tv-block-title">Общие теги и сжатие</div>`;
@@ -421,7 +542,6 @@ export async function init(api) {
     tagsBlock.append(commonTagsInput, autoTagsHint, avifToggleRow);
     body.appendChild(tagsBlock);
 
-    // 4. Список файлов (без миниатюр)
     const filesBlock = document.createElement('div');
     filesBlock.className = 'tv-block';
     filesBlock.innerHTML = `<div class="tv-block-title">Файлы</div>`;
@@ -501,7 +621,12 @@ export async function init(api) {
 
       const dirStat = await api.native.call('fs.stat', { path: targetDir });
       if (!dirStat.exists || !dirStat.isDir) {
-        const okCreate = confirm(`Папка "${targetDir}" не существует.\nСоздать её и перенести файлы?`);
+        const okCreate = await api.ui.confirm({
+          title: 'Новая папка',
+          text: `Создать папку?\n${targetDir}`,
+          okText: 'Создать',
+          cancelText: 'Отмена'
+        });
         if (!okCreate) return;
         await api.native.call('fs.mkdir', { path: targetDir });
         await api.dirTree?.addPathToCache(cleanVault, relPath);
@@ -529,22 +654,6 @@ export async function init(api) {
         updateSubmitBtn();
       }
     };
-  }
-
-  async function resolveUniqueDest(targetDir, stem, ext, origSize) {
-    let idx = 0;
-    while (true) {
-      const name = idx === 0
-        ? (ext ? `${stem}.${ext}` : stem)
-        : (ext ? `${stem}_${idx}.${ext}` : `${stem}_${idx}`);
-      const fullPath = `${targetDir}/${name}`;
-      const st = await api.native.call('fs.stat', { path: fullPath });
-      if (!st.exists) return { skippedDisk: false, fileName: name, destPath: fullPath, renamed: idx > 0 };
-      if (idx === 0 && origSize !== null && Number(st.size) === Number(origSize)) {
-        return { skippedDisk: true, fileName: name, destPath: fullPath };
-      }
-      idx++;
-    }
   }
 
   async function executeTransfer({ entries, targetDir, relPath, commonTags, tableCols, useAvif }) {
@@ -727,6 +836,7 @@ export async function init(api) {
     backdrop.onclick = (e) => { if (e.target === backdrop) close(); };
   }
 
+  // Кнопка "Vault" (только вне/внутри — всегда в слоте)
   api.slots.register('browser:bulk-actions', ({ paths }) => {
     if (!paths || paths.length === 0) return null;
     const btn = document.createElement('button');
@@ -735,6 +845,50 @@ export async function init(api) {
     btn.onclick = () => openVaultForm(paths);
     return btn;
   }, 2);
+
+  // Кнопка удаления в корзину 🗑️ в первой строке выделения (ТОЛЬКО внутри Vault)
+  api.slots.register('browser:bulk-row1', ({ paths }) => {
+    const curPath = api.store.get().currentPath;
+    if (!isInsideVault(curPath)) return null;
+    const btn = document.createElement('button');
+    btn.className = 'btn sm icon-btn';
+    btn.title = 'Удалить в корзину';
+    btn.innerHTML = TRASH_SVG();
+    btn.onclick = async () => {
+      const res = await moveToVaultTrash(paths);
+      if (res && res.movedCount > 0) {
+        api.browser.clearSelection();
+        await api.browser.loadDir(curPath);
+      }
+    };
+    return btn;
+  }, 20);
+
+  // Кнопка удаления 🗑️ в верхнем оверлее photo-viewer (ТОЛЬКО внутри Vault)
+  api.slots.register('viewer:overlay-top', ({ file, viewer }) => {
+    if (!file || !isInsideVault(file.path)) return null;
+    const btn = document.createElement('button');
+    btn.className = 'btn sm icon-btn';
+    btn.title = 'Удалить в корзину';
+    btn.innerHTML = TRASH_SVG();
+    btn.onclick = async () => {
+      const res = await moveToVaultTrash([file.path]);
+      if (res && res.movedCount > 0) {
+        viewer.removeCurrent?.();
+        const curPath = api.store.get().currentPath;
+        if (curPath) api.browser.loadDir(curPath);
+      }
+    };
+    return btn;
+  }, 3);
+
+  api.events.on('screen:changed', ({ to }) => {
+    if (to !== 'browser') {
+      cancelLoadFn?.();
+      closeSummaryFn?.();
+      closeOverlayFn?.();
+    }
+  });
 
   api.events.on('system:back', (ctx) => {
     if (!ctx.handled && cancelLoadFn) {

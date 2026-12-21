@@ -38,13 +38,15 @@ function infoSvg() {
 }
 
 export class BrowserView {
-  constructor({ rootEl, store, events, slots, format, getAllowedDirs }) {
+  constructor({ rootEl, store, events, slots, format, getAllowedDirs, confirmFn, onFolderDeleted }) {
     this.rootEl = rootEl;
     this.store = store;
     this.events = events;
     this.slots = slots;
     this.format = format;
     this.getAllowedDirs = getAllowedDirs;
+    this.confirmFn = confirmFn;
+    this.onFolderDeleted = onFolderDeleted;
 
     this.fileHandlers = new Map();
     this.filters = [];
@@ -420,6 +422,33 @@ export class BrowserView {
     });
   }
 
+  async deleteCurrentEmptyFolder() {
+    const st = this.store.get();
+    if (!st.currentPath || !st.currentRoot) return;
+    const ok = await this.confirmFn({
+      title: 'Удалить пустую папку?',
+      text: st.currentPath,
+      okText: 'Удалить',
+      danger: true
+    });
+    if (!ok) return;
+    try {
+      const check = await window.Native.call('fs.listDir', { path: st.currentPath });
+      const real = (check.items || []).filter((i) => i.name !== '.' && i.name !== '..');
+      if (real.length > 0) {
+        await window.Native.call('system.toast', { text: 'Папка не пуста!' });
+        await this.loadDir(st.currentPath);
+        return;
+      }
+      await window.Native.call('fs.delete', { path: st.currentPath, recursive: false });
+      await this.onFolderDeleted?.(st.currentPath);
+      await window.Native.call('system.toast', { text: 'Папка удалена' });
+      this.navigateUp();
+    } catch (err) {
+      await window.Native.call('system.toast', { text: 'Ошибка удаления: ' + err.message });
+    }
+  }
+
   openFolderInfoModal() {
     this.closeInfoModal?.();
     const { formatSize, getExt } = this.format;
@@ -667,8 +696,22 @@ export class BrowserView {
       return;
     }
 
+    if (st.rawItems.length === 0) {
+      const emptyBox = document.createElement('div');
+      emptyBox.className = 'empty-folder-state';
+      emptyBox.innerHTML = `
+        ${folderSvg(true, 72)}
+        <div style="font-size:15px">Папка пуста</div>
+        <button class="btn danger" id="gal-del-empty-dir">Удалить папку</button>
+      `;
+      emptyBox.querySelector('#gal-del-empty-dir').onclick = () => this.deleteCurrentEmptyFolder();
+      body.appendChild(emptyBox);
+      this.rootEl.appendChild(body);
+      return;
+    }
+
     if (st.visibleItems.length === 0) {
-      body.innerHTML = '<div class="empty-state">Нет элементов</div>';
+      body.innerHTML = '<div class="empty-state">Нет совпадений по фильтру</div>';
       this.rootEl.appendChild(body);
       return;
     }
@@ -684,8 +727,7 @@ export class BrowserView {
       body.appendChild(this.renderGrid(pageItems, st));
     }
 
-    const pager = this.renderPagination(st.page, totalPages, total);
-    if (pager) body.appendChild(pager);
+    body.appendChild(this.renderFooterSummary(st.page, totalPages, total, st.visibleItems));
 
     this.rootEl.appendChild(body);
 
@@ -849,38 +891,77 @@ export class BrowserView {
     return grid;
   }
 
-  renderPagination(page, totalPages, total) {
-    if (totalPages <= 1) return null;
+  renderFooterSummary(page, totalPages, total, visibleItems) {
+    const wrap = document.createElement('div');
+    wrap.className = 'footer-summary';
 
-    const bar = document.createElement('div');
-    bar.className = 'pagination';
+    if (totalPages > 1) {
+      const bar = document.createElement('div');
+      bar.className = 'pagination';
+      bar.style.padding = '0';
 
-    const prev = document.createElement('button');
-    prev.className = 'btn sm';
-    prev.textContent = '« Пред';
-    prev.disabled = page <= 1;
-    prev.onclick = () => {
-      this.store.set({ page: page - 1 });
-      this.render();
-      window.scrollTo(0, 0);
-    };
+      const prev = document.createElement('button');
+      prev.className = 'btn sm';
+      prev.textContent = '« Пред';
+      prev.disabled = page <= 1;
+      prev.onclick = () => {
+        this.store.set({ page: page - 1 });
+        this.render();
+        window.scrollTo(0, 0);
+      };
 
-    const info = document.createElement('span');
-    info.className = 'page-info';
-    info.textContent = `Стр. ${page} / ${totalPages} (всего: ${total})`;
+      const info = document.createElement('span');
+      info.className = 'page-info';
+      info.textContent = `Стр. ${page} / ${totalPages} (всего: ${total})`;
 
-    const next = document.createElement('button');
-    next.className = 'btn sm';
-    next.textContent = 'След »';
-    next.disabled = page >= totalPages;
-    next.onclick = () => {
-      this.store.set({ page: page + 1 });
-      this.render();
-      window.scrollTo(0, 0);
-    };
+      const next = document.createElement('button');
+      next.className = 'btn sm';
+      next.textContent = 'След »';
+      next.disabled = page >= totalPages;
+      next.onclick = () => {
+        this.store.set({ page: page + 1 });
+        this.render();
+        window.scrollTo(0, 0);
+      };
 
-    bar.append(prev, info, next);
-    return bar;
+      bar.append(prev, info, next);
+      wrap.appendChild(bar);
+    } else {
+      const info = document.createElement('div');
+      info.className = 'page-info';
+      info.textContent = `Всего: ${total}`;
+      wrap.appendChild(info);
+    }
+
+    // Статистика: скрываем только если 0 папок и все файлы одного расширения
+    const { getExt } = this.format;
+    let dirsCount = 0;
+    const extCounts = new Map();
+    for (const item of visibleItems) {
+      if (item.isDir) {
+        dirsCount++;
+      } else {
+        const ext = getExt(item.name) || 'без расш.';
+        extCounts.set(ext, (extCounts.get(ext) || 0) + 1);
+      }
+    }
+
+    if (!(dirsCount === 0 && extCounts.size <= 1)) {
+      const parts = [];
+      if (dirsCount > 0) parts.push(`папок: ${dirsCount}`);
+      Array.from(extCounts.entries())
+        .sort((a, b) => (b[1] - a[1]) || a[0].localeCompare(b[0]))
+        .forEach(([ext, cnt]) => parts.push(`${ext}: ${cnt}`));
+
+      if (parts.length > 0) {
+        const statsEl = document.createElement('div');
+        statsEl.className = 'footer-stats';
+        statsEl.textContent = parts.join(' / ');
+        wrap.appendChild(statsEl);
+      }
+    }
+
+    return wrap;
   }
 
   renderBulkBar() {

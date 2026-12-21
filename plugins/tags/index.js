@@ -1,76 +1,188 @@
-export const order = 15;
-import { TagDb } from './TagDb.js';
 import { createTagInput } from './TagInput.js';
+
+export const order = 15;
+const DB_ALIAS = 'archivarius';
 
 function TAG_SVG() {
   return `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="display:block"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/></svg>`;
 }
 
+function splitTags(str) {
+  return String(str || '').split(/\s+/).map((s) => s.trim()).filter(Boolean);
+}
+
+function normalizeUserTag(raw) {
+  return String(raw || '')
+    .replace(/[^\p{L}\p{N}_]/gu, '')
+    .trim()
+    .toLowerCase();
+}
+
+function formatSqlDate(ms) {
+  const d = new Date(ms);
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
 export async function init(api) {
-  if (!api.browser) return;
-  const defaultDb = api.config.extra?.databases?.main || '/sdcard/MyEco/data/main.db';
-  let tagCfg = await api.settings.loadPluginConfig('tags', { dbPath: defaultDb });
-
-  const db = new TagDb(api.native, tagCfg.dbPath || defaultDb);
-  await db.init();
-
-  let allTagsCache = await db.getAllTags();
-  const refreshAllTags = async () => {
-    allTagsCache = await db.getAllTags();
-    return allTagsCache;
-  };
+  if (!api.browser || !api.vault) return;
 
   let tagPanelOpen = false;
   let searchQuery = '';
-  const selectedFilterIds = new Set();
+  const selectedFilterTags = new Set();
+  let allTagsCache = [];
+  let cacheLoaded = false;
   let modalCloseFn = null;
+  let hasUpdAtCol = null;
 
-  api.settings.registerSection({
-    id: 'tags',
-    title: 'Плагин Теги',
-    order: 15,
-    render: (el) => {
-      el.innerHTML = `
-        <div class="field-label">Путь к базе тегов (SQLite)</div>
-        <input class="input" id="tags-db-path" value="${String(tagCfg.dbPath || defaultDb).replace(/"/g, '&quot;')}">
-        <button class="btn primary btn-save-center" id="tags-save">Сохранить настройки Тегов</button>
-      `;
-      el.querySelector('#tags-save').onclick = async () => {
-        const next = { dbPath: el.querySelector('#tags-db-path').value.trim() || defaultDb };
-        await api.settings.savePluginConfig('tags', next);
-        tagCfg = next;
-        await api.native.call('system.toast', { text: 'Сохранено. Перезагрузите UI для смены БД.' });
-      };
+  function isVaultCurrent() {
+    const p = api.store.get().currentPath;
+    return Boolean(p && api.vault.isInsideVault(p));
+  }
+
+  function relDirForFile(filePath) {
+    const vRoot = api.vault.getConfig().vaultDir.replace(/\/+$/, '');
+    const rel = filePath.slice(vRoot.length).replace(/^\/+/, '');
+    const parts = rel.split('/');
+    const fileName = parts.pop();
+    return { relDir: parts.join('/'), fileName };
+  }
+
+  function relDirForFolder(dirPath) {
+    const vRoot = api.vault.getConfig().vaultDir.replace(/\/+$/, '');
+    return dirPath.slice(vRoot.length).replace(/^\/+|\/+$/g, '');
+  }
+
+  async function ensureCols() {
+    if (hasUpdAtCol !== null) return;
+    const cols = await api.vault.openDb();
+    hasUpdAtCol = cols.has('upd_at');
+  }
+
+  async function refreshAllTags(force = false) {
+    if (cacheLoaded && !force) return allTagsCache;
+    try {
+      await api.vault.openDb();
+      const res = await api.native.call('db.query', {
+        alias: DB_ALIAS,
+        sql: "SELECT DISTINCT tags FROM archivarius WHERE tags != ''"
+      });
+      const set = new Set();
+      for (const r of res.rows || []) {
+        splitTags(r.tags).forEach((t) => set.add(t));
+      }
+      allTagsCache = Array.from(set)
+        .sort((a, b) => a.localeCompare(b, 'ru'))
+        .map((t) => ({ id: t, name: t }));
+      cacheLoaded = true;
+    } catch (err) {
+      console.warn('Tags cache load error:', err);
+    }
+    return allTagsCache;
+  }
+
+  async function updateFilesTags(paths, mutateFn) {
+    await ensureCols();
+    const updStr = formatSqlDate(Date.now());
+    let updatedCount = 0;
+
+    for (const p of paths) {
+      if (!api.vault.isInsideVault(p)) continue;
+      const { relDir, fileName } = relDirForFile(p);
+      const cands = api.vault.getPathCandidates(relDir);
+      const ph = cands.map(() => '?').join(',');
+      const res = await api.native.call('db.query', {
+        alias: DB_ALIAS,
+        sql: `SELECT id, tags FROM archivarius WHERE name = ? AND path IN (${ph}) LIMIT 1`,
+        params: [fileName, ...cands]
+      });
+      const row = res.rows?.[0];
+      if (!row) continue;
+
+      const curList = splitTags(row.tags);
+      const nextList = mutateFn(curList);
+      const nextStr = Array.from(new Set(nextList)).join(' ');
+
+      if (hasUpdAtCol) {
+        await api.native.call('db.execute', {
+          alias: DB_ALIAS,
+          sql: 'UPDATE archivarius SET tags = ?, upd_at = ? WHERE id = ?',
+          params: [nextStr, updStr, row.id]
+        });
+      } else {
+        await api.native.call('db.execute', {
+          alias: DB_ALIAS,
+          sql: 'UPDATE archivarius SET tags = ? WHERE id = ?',
+          params: [nextStr, row.id]
+        });
+      }
+      updatedCount++;
+    }
+
+    if (updatedCount === 0) {
+      api.native.call('system.toast', { text: 'Запись файла не найдена в archivarius.db' });
+    }
+    await refreshAllTags(true);
+    return updatedCount;
+  }
+
+  // Подгружаем теги из archivarius.db только для папок внутри Vault
+  api.browser.registerEnricher(async (items) => {
+    if (!isVaultCurrent()) {
+      tagPanelOpen = false;
+      searchQuery = '';
+      selectedFilterTags.clear();
+      return;
+    }
+
+    const curDir = api.store.get().currentPath;
+    const relDir = relDirForFolder(curDir);
+    const cands = api.vault.getPathCandidates(relDir);
+    const ph = cands.map(() => '?').join(',');
+
+    try {
+      await ensureCols();
+      const res = await api.native.call('db.query', {
+        alias: DB_ALIAS,
+        sql: `SELECT id, name, tags FROM archivarius WHERE path IN (${ph})`,
+        params: cands
+      });
+      const map = new Map();
+      for (const r of res.rows || []) {
+        map.set(r.name, splitTags(r.tags));
+      }
+      items.forEach((item) => {
+        if (!item.isDir) {
+          item.tags = map.get(item.name) || [];
+        }
+      });
+      refreshAllTags(false);
+    } catch (err) {
+      console.warn('Tags enrich error:', err);
     }
   });
 
-  api.browser.registerEnricher(async (items) => {
-    const files = items.filter((i) => !i.isDir);
-    const map = await db.getTagsForFiles(files.map((f) => f.path));
-    files.forEach((f) => {
-      f.tags = map.get(f.path) || [];
-    });
-  });
-
   api.browser.registerFilter((item) => {
-    const hasFilter = searchQuery.trim().length > 0 || selectedFilterIds.size > 0;
+    if (!isVaultCurrent()) return true;
+    const hasFilter = searchQuery.trim().length > 0 || selectedFilterTags.size > 0;
     if (!hasFilter) return true;
     if (item.isDir) return false;
 
     const tags = item.tags || [];
-    for (const id of selectedFilterIds) {
-      if (!tags.some((t) => t.id === id)) return false;
+    for (const t of selectedFilterTags) {
+      if (!tags.includes(t)) return false;
     }
     const q = searchQuery.trim().toLowerCase();
     if (q) {
-      return tags.some((t) => t.name.toLowerCase().includes(q));
+      return tags.some((t) => t.toLowerCase().includes(q));
     }
     return true;
   });
 
-  // Кнопка тегов справа в ряду сортировки (слева от кнопки вида)
+  // Кнопка фильтра тегов (только внутри Vault)
   api.slots.register('browser:right-controls', () => {
-    const hasFilter = searchQuery.trim().length > 0 || selectedFilterIds.size > 0;
+    if (!isVaultCurrent()) return null;
+    const hasFilter = searchQuery.trim().length > 0 || selectedFilterTags.size > 0;
     const btn = document.createElement('button');
     btn.className = 'btn sm icon-btn' + (tagPanelOpen || hasFilter ? ' active' : '');
     btn.title = 'Фильтр по тегам';
@@ -82,9 +194,9 @@ export async function init(api) {
     return btn;
   }, 10);
 
-  // Панель тегов (показывается между кнопками и списком/плитками только при нажатой кнопке тегов)
+  // Панель фильтра тегов (только внутри Vault)
   api.slots.register('browser:toolbar', () => {
-    if (!tagPanelOpen) return null;
+    if (!isVaultCurrent() || !tagPanelOpen) return null;
 
     const wrap = document.createElement('div');
     wrap.className = 'tag-filter-bar';
@@ -101,33 +213,38 @@ export async function init(api) {
       searchQuery = e.target.value;
       api.browser.recompute();
     };
-
     row.appendChild(input);
 
-    if (searchQuery || selectedFilterIds.size > 0) {
+    if (searchQuery || selectedFilterTags.size > 0) {
       const reset = document.createElement('button');
       reset.className = 'btn sm';
       reset.textContent = 'Сброс';
       reset.onclick = () => {
         searchQuery = '';
-        selectedFilterIds.clear();
+        selectedFilterTags.clear();
         api.browser.recompute();
       };
       row.appendChild(reset);
     }
-
     wrap.appendChild(row);
 
-    if (allTagsCache.length > 0) {
+    // Теги файлов текущей папки (плюс активные выбранные)
+    const folderTags = new Set(selectedFilterTags);
+    api.store.get().rawItems.forEach((i) => {
+      if (!i.isDir) (i.tags || []).forEach((t) => folderTags.add(t));
+    });
+    const chipList = Array.from(folderTags).sort((a, b) => a.localeCompare(b, 'ru'));
+
+    if (chipList.length > 0) {
       const chips = document.createElement('div');
       chips.className = 'tag-chips-scroll';
-      allTagsCache.forEach((t) => {
+      chipList.forEach((t) => {
         const c = document.createElement('span');
-        c.className = 'tag-chip clickable' + (selectedFilterIds.has(t.id) ? ' active' : '');
-        c.textContent = t.name;
+        c.className = 'tag-chip clickable' + (selectedFilterTags.has(t) ? ' active' : '');
+        c.textContent = t;
         c.onclick = () => {
-          if (selectedFilterIds.has(t.id)) selectedFilterIds.delete(t.id);
-          else selectedFilterIds.add(t.id);
+          if (selectedFilterTags.has(t)) selectedFilterTags.delete(t);
+          else selectedFilterTags.add(t);
           api.browser.recompute();
         };
         chips.appendChild(c);
@@ -138,7 +255,9 @@ export async function init(api) {
     return wrap;
   }, 20);
 
+  // Бейджи тегов на файлах (только внутри Vault)
   api.slots.register('browser:item-badges', ({ item, mode, cols }) => {
+    if (!isVaultCurrent()) return null;
     const tags = item.tags || [];
     if (!tags.length) return null;
     const frag = document.createDocumentFragment();
@@ -146,7 +265,7 @@ export async function init(api) {
     tags.slice(0, limit).forEach((t) => {
       const s = document.createElement('span');
       s.className = 'tag-chip';
-      s.textContent = t.name;
+      s.textContent = t;
       frag.appendChild(s);
     });
     if (tags.length > limit) {
@@ -158,7 +277,10 @@ export async function init(api) {
     return frag;
   });
 
+  // Панель тегов в оверлее photo-viewer (только для файлов внутри Vault)
   api.slots.register('viewer:overlay-bottom', ({ file }) => {
+    if (!file || !api.vault.isInsideVault(file.path)) return null;
+
     const container = document.createElement('div');
     container.style.display = 'flex';
     container.style.flexDirection = 'column';
@@ -172,16 +294,18 @@ export async function init(api) {
       (file.tags || []).forEach((t) => {
         const chip = document.createElement('span');
         chip.className = 'tag-chip';
-        chip.textContent = t.name;
+        chip.textContent = t;
 
         const rm = document.createElement('span');
         rm.className = 'tag-remove';
         rm.textContent = '×';
         rm.onclick = async () => {
-          await db.removeTagFromFiles([file.path], t.id);
-          file.tags = (file.tags || []).filter((x) => x.id !== t.id);
-          renderChips();
-          api.browser.recompute();
+          const ok = await updateFilesTags([file.path], (list) => list.filter((x) => x !== t));
+          if (ok > 0) {
+            file.tags = (file.tags || []).filter((x) => x !== t);
+            renderChips();
+            api.browser.recompute();
+          }
         };
         chip.appendChild(rm);
         chipsRow.appendChild(chip);
@@ -191,17 +315,20 @@ export async function init(api) {
     renderChips();
 
     const tagInput = createTagInput({
-      allTagsProvider: refreshAllTags,
-      excludeIds: new Set((file.tags || []).map((t) => t.id)),
+      allTagsProvider: () => refreshAllTags(false),
+      excludeIds: new Set(file.tags || []),
       dropDown: false,
       placeholder: 'Добавить тег...',
-      onPick: async (name) => {
-        const tag = await db.addTagToFiles([file.path], name);
-        await refreshAllTags();
-        if (!file.tags) file.tags = [];
-        if (!file.tags.some((t) => t.id === tag.id)) file.tags.push(tag);
-        renderChips();
-        api.browser.recompute();
+      onPick: async (rawName) => {
+        const clean = normalizeUserTag(rawName);
+        if (!clean) return;
+        const ok = await updateFilesTags([file.path], (list) => (list.includes(clean) ? list : [...list, clean]));
+        if (ok > 0) {
+          if (!file.tags) file.tags = [];
+          if (!file.tags.includes(clean)) file.tags.push(clean);
+          renderChips();
+          api.browser.recompute();
+        }
       }
     });
 
@@ -209,23 +336,24 @@ export async function init(api) {
     return container;
   });
 
+  // Кнопка массового тегирования в первой строке (только внутри Vault)
   api.slots.register('browser:bulk-row1', ({ paths }) => {
+    if (!isVaultCurrent()) return null;
     const btn = document.createElement('button');
     btn.className = 'btn sm icon-btn';
     btn.title = 'Теги';
     btn.innerHTML = TAG_SVG();
     btn.onclick = () => openBulkModal(paths);
     return btn;
-  });
+  }, 10);
 
   async function openBulkModal(paths) {
-    const map = await db.getTagsForFiles(paths);
+    const rawMap = new Map(api.store.get().rawItems.map((i) => [i.path, i]));
     const counts = new Map();
-    const tagObjs = new Map();
     paths.forEach((p) => {
-      (map.get(p) || []).forEach((t) => {
-        counts.set(t.id, (counts.get(t.id) || 0) + 1);
-        tagObjs.set(t.id, t);
+      const item = rawMap.get(p);
+      (item?.tags || []).forEach((t) => {
+        counts.set(t, (counts.get(t) || 0) + 1);
       });
     });
 
@@ -255,19 +383,20 @@ export async function init(api) {
     const body = card.querySelector('#bulk-body');
 
     const inputWidget = createTagInput({
-      allTagsProvider: refreshAllTags,
+      allTagsProvider: () => refreshAllTags(false),
       dropDown: true,
       placeholder: 'Создать или выбрать тег для всех...',
-      onPick: async (name) => {
-        await db.addTagToFiles(paths, name);
-        await refreshAllTags();
+      onPick: async (rawName) => {
+        const clean = normalizeUserTag(rawName);
+        if (!clean) return;
+        await updateFilesTags(paths, (list) => (list.includes(clean) ? list : [...list, clean]));
         close();
         await reloadCurrentItemsTags();
       }
     });
     body.appendChild(inputWidget);
 
-    if (tagObjs.size > 0) {
+    if (counts.size > 0) {
       const label = document.createElement('div');
       label.style.fontSize = '12px';
       label.style.color = 'var(--muted)';
@@ -279,17 +408,16 @@ export async function init(api) {
       list.style.flexWrap = 'wrap';
       list.style.gap = '6px';
 
-      for (const [id, tag] of tagObjs.entries()) {
-        const cnt = counts.get(id);
+      for (const [tag, cnt] of counts.entries()) {
         const chip = document.createElement('span');
         chip.className = 'tag-chip';
-        chip.textContent = cnt < paths.length ? `${tag.name} (${cnt}/${paths.length})` : tag.name;
+        chip.textContent = cnt < paths.length ? `${tag} (${cnt}/${paths.length})` : tag;
 
         const rm = document.createElement('span');
         rm.className = 'tag-remove';
         rm.textContent = '×';
         rm.onclick = async () => {
-          await db.removeTagFromFiles(paths, id);
+          await updateFilesTags(paths, (arr) => arr.filter((x) => x !== tag));
           close();
           await reloadCurrentItemsTags();
         };
@@ -301,17 +429,18 @@ export async function init(api) {
   }
 
   async function reloadCurrentItemsTags() {
-    const items = api.store.get().rawItems;
-    const files = items.filter((i) => !i.isDir);
-    const map = await db.getTagsForFiles(files.map((f) => f.path));
-    files.forEach((f) => { f.tags = map.get(f.path) || []; });
-    api.browser.recompute();
+    const curDir = api.store.get().currentPath;
+    if (curDir) await api.browser.loadDir(curDir);
   }
+
+  api.events.on('screen:changed', ({ to }) => {
+    if (to !== 'browser') modalCloseFn?.();
+  });
 
   api.events.on('system:back', (ctx) => {
     if (!ctx.handled && modalCloseFn) {
       modalCloseFn();
       ctx.handled = true;
     }
-  });
+  }, 90);
 }

@@ -57,7 +57,15 @@ export async function init(api) {
     events: api.events,
     slots: api.slots,
     format: api.format,
-    getAllowedDirs: () => galleryCfg.allowed_sdcard_dirs || []
+    getAllowedDirs: () => galleryCfg.allowed_sdcard_dirs || [],
+    confirmFn: (opts) => api.ui.confirm(opts),
+    onFolderDeleted: async (deletedPath) => {
+      if (api.vault?.isInsideVault(deletedPath)) {
+        const vRoot = api.vault.getConfig().vaultDir.replace(/\/+$/, '');
+        const rel = deletedPath.slice(vRoot.length).replace(/^\/+|\/+$/g, '');
+        if (rel) await api.dirTree?.removePathFromCache(vRoot, rel);
+      }
+    }
   });
 
   api.browser = browser;

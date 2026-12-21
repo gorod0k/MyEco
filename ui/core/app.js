@@ -13,7 +13,61 @@ async function bootstrap() {
   const events = new EventBus();
   const slots = new SlotManager();
   const store = new Store({});
-  const screens = new ScreenManager(rootEl, window.Native);
+  const screens = new ScreenManager(rootEl, window.Native, events);
+
+  let activeConfirmClose = null;
+  const uiHelper = {
+    confirm({ title = 'Подтверждение', text = '', okText = 'Да', cancelText = 'Отмена', danger = false } = {}) {
+      return new Promise((resolve) => {
+        activeConfirmClose?.(false);
+
+        const backdrop = document.createElement('div');
+        backdrop.className = 'modal-backdrop';
+        backdrop.style.zIndex = '1300';
+
+        const esc = (v) => String(v || '').replace(/[&<>"']/g, (c) => ({
+          '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+        }[c]));
+
+        const card = document.createElement('div');
+        card.className = 'modal-card';
+        card.innerHTML = `
+          <div class="modal-header">
+            <span>${esc(title)}</span>
+            <button class="btn sm" id="ui-cfm-x">✕</button>
+          </div>
+          <div class="modal-body">
+            <div style="font-size:13px;line-height:1.45;white-space:pre-wrap;word-break:break-all">${esc(text)}</div>
+            <div class="controls-group" style="justify-content:flex-end;margin-top:6px;gap:8px">
+              <button class="btn" id="ui-cfm-no">${esc(cancelText)}</button>
+              <button class="btn ${danger ? 'danger' : 'primary'}" id="ui-cfm-ok">${esc(okText)}</button>
+            </div>
+          </div>
+        `;
+        backdrop.appendChild(card);
+        document.body.appendChild(backdrop);
+
+        const done = (val) => {
+          backdrop.remove();
+          activeConfirmClose = null;
+          resolve(val);
+        };
+        activeConfirmClose = done;
+
+        card.querySelector('#ui-cfm-x').onclick = () => done(false);
+        card.querySelector('#ui-cfm-no').onclick = () => done(false);
+        card.querySelector('#ui-cfm-ok').onclick = () => done(true);
+        backdrop.onclick = (e) => { if (e.target === backdrop) done(false); };
+      });
+    }
+  };
+
+  events.on('system:back', (ctx) => {
+    if (!ctx.handled && activeConfirmClose) {
+      activeConfirmClose(false);
+      ctx.handled = true;
+    }
+  }, 110);
 
   const settingsHelper = {
     async loadPluginConfig(pluginId, defaults) {
@@ -48,6 +102,7 @@ async function bootstrap() {
     format: Formatters,
     screens,
     settings: settingsHelper,
+    ui: uiHelper,
     native: window.Native
   };
 
