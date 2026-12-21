@@ -891,6 +891,20 @@ export class BrowserView {
     return grid;
   }
 
+  buildPageTokens(cur, total) {
+    if (total <= 7) {
+      return Array.from({ length: total }, (_, i) => i + 1);
+    }
+    const set = new Set([1, cur - 1, cur, cur + 1, total]);
+    const nums = Array.from(set).filter((n) => n >= 1 && n <= total).sort((a, b) => a - b);
+    const out = [];
+    for (let i = 0; i < nums.length; i++) {
+      if (i > 0 && nums[i] - nums[i - 1] > 1) out.push('...');
+      out.push(nums[i]);
+    }
+    return out;
+  }
+
   renderFooterSummary(page, totalPages, total, visibleItems) {
     const wrap = document.createElement('div');
     wrap.className = 'footer-summary';
@@ -900,38 +914,50 @@ export class BrowserView {
       bar.className = 'pagination';
       bar.style.padding = '0';
 
-      const prev = document.createElement('button');
-      prev.className = 'btn sm';
-      prev.textContent = '« Пред';
-      prev.disabled = page <= 1;
-      prev.onclick = () => {
-        this.store.set({ page: page - 1 });
+      const goPage = (p) => {
+        this.store.set({ page: p });
         this.render();
         window.scrollTo(0, 0);
       };
 
-      const info = document.createElement('span');
-      info.className = 'page-info';
-      info.textContent = `Стр. ${page} / ${totalPages} (всего: ${total})`;
+      if (page > 1) {
+        const prev = document.createElement('button');
+        prev.className = 'btn sm';
+        prev.textContent = '« Пред';
+        prev.onclick = () => goPage(page - 1);
+        bar.appendChild(prev);
+      }
 
-      const next = document.createElement('button');
-      next.className = 'btn sm';
-      next.textContent = 'След »';
-      next.disabled = page >= totalPages;
-      next.onclick = () => {
-        this.store.set({ page: page + 1 });
-        this.render();
-        window.scrollTo(0, 0);
-      };
+      this.buildPageTokens(page, totalPages).forEach((tok) => {
+        if (tok === '...') {
+          const dots = document.createElement('span');
+          dots.className = 'page-ellipsis';
+          dots.textContent = '...';
+          bar.appendChild(dots);
+        } else {
+          const pb = document.createElement('button');
+          pb.className = 'btn sm' + (tok === page ? ' active' : '');
+          pb.textContent = String(tok);
+          pb.onclick = () => { if (tok !== page) goPage(tok); };
+          bar.appendChild(pb);
+        }
+      });
 
-      bar.append(prev, info, next);
+      if (page < totalPages) {
+        const next = document.createElement('button');
+        next.className = 'btn sm';
+        next.textContent = 'След »';
+        next.onclick = () => goPage(page + 1);
+        bar.appendChild(next);
+      }
+
       wrap.appendChild(bar);
-    } else {
-      const info = document.createElement('div');
-      info.className = 'page-info';
-      info.textContent = `Всего: ${total}`;
-      wrap.appendChild(info);
     }
+
+    const totalEl = document.createElement('div');
+    totalEl.className = 'footer-total-bold';
+    totalEl.textContent = `Всего: ${total}`;
+    wrap.appendChild(totalEl);
 
     // Статистика: скрываем только если 0 папок и все файлы одного расширения
     const { getExt } = this.format;

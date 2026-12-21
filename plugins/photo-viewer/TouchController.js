@@ -4,7 +4,7 @@ export class TouchController {
     this.img = imgEl;
     this.cb = callbacks;
 
-    this.mode = 'fit'; // 'fit' | 'width' | 'height' | '100' | 'free'
+    this.mode = 'width'; // 'width' | 'height' | '100' | 'free'
     this.scale = 1;
     this.tx = 0;
     this.ty = 0;
@@ -22,6 +22,14 @@ export class TouchController {
     this.bindEvents();
   }
 
+  autoFitMode() {
+    const nw = this.img.naturalWidth || 1;
+    const nh = this.img.naturalHeight || 1;
+    const vw = this.vw || 1;
+    const vh = this.vh || 1;
+    return (nw / nh >= vw / vh) ? 'width' : 'height';
+  }
+
   recalcLayout(preserveMode = false) {
     const nw = this.img.naturalWidth;
     const nh = this.img.naturalHeight;
@@ -37,7 +45,7 @@ export class TouchController {
     this.img.style.height = `${this.baseH}px`;
 
     if (!preserveMode) {
-      this.setMode('fit', false);
+      this.setMode(this.autoFitMode(), false);
     } else {
       this.setMode(this.mode, false);
     }
@@ -48,15 +56,11 @@ export class TouchController {
     const nw = this.img.naturalWidth || 1;
     const dpr = window.devicePixelRatio || 1;
 
-    if (mode === 'fit') {
-      this.scale = 1;
-      this.tx = 0;
-      this.ty = 0;
-    } else if (mode === 'width') {
+    if (mode === 'width') {
       this.scale = this.baseW ? this.vw / this.baseW : 1;
       this.tx = 0;
       const overflowY = Math.max(0, (this.scale * this.baseH - this.vh) / 2);
-      this.ty = overflowY; // начинаем сверху для длинных изображений
+      this.ty = overflowY;
     } else if (mode === 'height') {
       this.scale = this.baseH ? this.vh / this.baseH : 1;
       const overflowX = Math.max(0, (this.scale * this.baseW - this.vw) / 2);
@@ -204,7 +208,7 @@ export class TouchController {
       if (this.gesture?.type === 'pinch') {
         if (e.touches.length < 2) {
           if (this.scale < 1.02) {
-            this.setMode('fit', true);
+            this.setMode(this.autoFitMode(), true);
           } else {
             this.clampPosition();
             this.applyTransform(true);
@@ -268,7 +272,7 @@ export class TouchController {
 
   handleDoubleTap(clientX, clientY) {
     if (!this.isFitLike() || this.scale > 1.05) {
-      this.setMode('fit', true);
+      this.setMode(this.autoFitMode(), true);
       return;
     }
     const nw = this.img.naturalWidth || 1;

@@ -118,13 +118,16 @@ export async function init(api) {
 
     const slotBottom = document.createElement('div');
 
+    const metaLine = document.createElement('div');
+    metaLine.className = 'viewer-meta-line';
+
     const ctrlRow = document.createElement('div');
     ctrlRow.className = 'viewer-controls-row';
+    ctrlRow.style.justifyContent = 'center';
 
     const zoomGroup = document.createElement('div');
     zoomGroup.className = 'controls-group';
     const zoomModes = [
-      { id: 'fit', label: 'Вписать' },
       { id: 'width', label: 'По ширине' },
       { id: 'height', label: 'По высоте' },
       { id: '100', label: '100%' }
@@ -139,20 +142,8 @@ export async function init(api) {
       zoomGroup.appendChild(b);
     });
 
-    const navGroup = document.createElement('div');
-    navGroup.className = 'controls-group';
-    const prevBtn = document.createElement('button');
-    prevBtn.className = 'btn sm';
-    prevBtn.textContent = '‹';
-    prevBtn.onclick = () => step(-1);
-    const nextBtn = document.createElement('button');
-    nextBtn.className = 'btn sm';
-    nextBtn.textContent = '›';
-    nextBtn.onclick = () => step(1);
-    navGroup.append(prevBtn, nextBtn);
-
-    ctrlRow.append(zoomGroup, navGroup);
-    bottomBar.append(slotBottom, ctrlRow);
+    ctrlRow.appendChild(zoomGroup);
+    bottomBar.append(slotBottom, metaLine, ctrlRow);
 
     root.append(stage, topBar, bottomBar);
     document.body.appendChild(root);
@@ -169,20 +160,40 @@ export async function init(api) {
       }
     });
 
+    async function updateMetaLine(cur) {
+      let sz = cur.size;
+      if (sz == null) {
+        try {
+          const st = await api.native.call('fs.stat', { path: cur.path });
+          sz = st.size;
+          cur.size = sz;
+        } catch (_) {}
+      }
+      if (list[index]?.path !== cur.path) return;
+      const sizeStr = sz != null ? api.format.formatSize(sz) : '';
+      const resStr = (img.naturalWidth && img.naturalHeight) ? `${img.naturalWidth} × ${img.naturalHeight}` : '';
+      metaLine.textContent = [sizeStr, resStr].filter(Boolean).join(' · ');
+    }
+
     function showAt(idx) {
       index = idx;
       const cur = list[index];
       titleEl.textContent = `${index + 1}/${list.length} · ${cur.name}`;
-      prevBtn.disabled = index <= 0;
-      nextBtn.disabled = index >= list.length - 1;
+      metaLine.textContent = cur.size != null ? api.format.formatSize(cur.size) : '';
 
       img.style.transition = 'none';
       img.style.transform = 'translate3d(0,0,0) scale(1)';
       img.style.width = '';
       img.style.height = '';
-      img.onload = () => controller.recalcLayout(false);
+      img.onload = () => {
+        controller.recalcLayout(false);
+        updateMetaLine(cur);
+      };
       img.src = api.native.mediaUrl(cur.path);
-      if (img.complete && img.naturalWidth > 0) controller.recalcLayout(false);
+      if (img.complete && img.naturalWidth > 0) {
+        controller.recalcLayout(false);
+        updateMetaLine(cur);
+      }
 
       api.slots.renderInto('viewer:overlay-top', slotTop, { file: cur, viewer: activeApi });
       api.slots.renderInto('viewer:overlay-bottom', slotBottom, { file: cur, viewer: activeApi });
