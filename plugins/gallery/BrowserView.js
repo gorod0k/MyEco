@@ -55,6 +55,7 @@ export class BrowserView {
     this.renderedFilePaths = [];
     this.dragRaf = null;
     this.extSelectActive = false;
+    this._lastRenderedPath = null;
 
     this.events.on('system:back', (ctx) => {
       if (!ctx.handled && this.closeInfoModal) {
@@ -84,6 +85,7 @@ export class BrowserView {
   }
 
   openRootList() {
+    this.extSelectActive = false;
     this.store.set({
       currentRoot: null,
       currentPath: '',
@@ -94,7 +96,7 @@ export class BrowserView {
       loading: false,
       error: null
     });
-    this.render();
+    this.render({ resetScroll: true });
   }
 
   async openRoot(path) {
@@ -107,13 +109,23 @@ export class BrowserView {
       page: 1,
       selection: new Set()
     });
-    await this.loadDir(cleanPath);
+    await this.loadDir(cleanPath, { reset: true });
   }
 
-  async loadDir(dirPath) {
-    this.extSelectActive = false;
-    this.store.set({ currentPath: dirPath, loading: true, error: null, page: 1, selection: new Set() });
-    this.render();
+  async loadDir(dirPath, opts = {}) {
+    const st = this.store.get();
+    const isSameDir = !opts.reset && st.currentPath === dirPath && st.rawItems.length > 0;
+    const savedPage = isSameDir ? st.page : 1;
+    const savedScrollY = isSameDir ? window.scrollY : 0;
+
+    if (!isSameDir) {
+      this.extSelectActive = false;
+      this.store.set({ currentPath: dirPath, loading: true, error: null, page: 1, selection: new Set() });
+      this.render({ resetScroll: true });
+    } else {
+      this.store.set({ error: null });
+    }
+
     try {
       const res = await window.Native.call('fs.listDir', { path: dirPath });
       const items = res.items.filter((item) => item.name !== '.' && item.name !== '..');
@@ -122,18 +134,18 @@ export class BrowserView {
         await enrich(items);
       }
 
-      this.store.set({ rawItems: items, loading: false });
-      this.recompute();
+      this.store.set({ rawItems: items, loading: false, page: savedPage });
+      this.recompute({ resetScroll: !isSameDir, scrollY: savedScrollY });
     } catch (err) {
       this.store.set({ rawItems: [], visibleItems: [], loading: false, error: err.message });
-      this.render();
+      this.render({ resetScroll: true });
     }
   }
 
-  recompute() {
+  recompute(opts = {}) {
     const st = this.store.get();
     if (!st.currentRoot) {
-      this.render();
+      this.render({ resetScroll: true });
       return;
     }
     const { naturalCompare, getExt } = this.format;
@@ -153,7 +165,7 @@ export class BrowserView {
     const totalPages = Math.max(1, Math.ceil(list.length / st.pageSize));
     const page = Math.min(Math.max(1, st.page), totalPages);
     this.store.set({ visibleItems: list, page });
-    this.render();
+    this.render(opts);
   }
 
   cycleViewMode() {
@@ -283,7 +295,6 @@ export class BrowserView {
       if (this.dragRaf) {
         cancelAnimationFrame(this.dragRaf);
         this.dragRaf = null;
-    this.extSelectActive = false;
       }
     };
 
@@ -568,16 +579,21 @@ export class BrowserView {
     this.rootEl.appendChild(body);
   }
 
-  render() {
+  render(opts = {}) {
     if (!this.rootEl) return;
     const st = this.store.get();
     const dirs = this.getAllowedDirs();
+    const samePath = this._lastRenderedPath === st.currentPath;
+    const shouldResetScroll = Boolean(opts.resetScroll) || !samePath || st.loading;
+    const savedY = opts.scrollY != null ? opts.scrollY : (shouldResetScroll ? 0 : window.scrollY);
+    this._lastRenderedPath = st.currentPath;
 
     this.rootEl.innerHTML = '';
     this.renderedFilePaths = [];
 
     if (!st.currentRoot) {
       this.renderRootListPage(dirs);
+      window.scrollTo(0, 0);
       return;
     }
 
@@ -605,7 +621,7 @@ export class BrowserView {
     const rootCrumb = document.createElement('span');
     rootCrumb.className = 'crumb' + (parts.length === 0 ? ' current' : '');
     rootCrumb.innerHTML = `${folderSvg(false, 13)}<span>${this.esc(st.currentRoot.title)}</span>`;
-    rootCrumb.onclick = () => this.loadDir(st.currentRoot.path);
+    rootCrumb.onclick = () => this.loadDir(st.currentRoot.path, { reset: true });
     bc.appendChild(rootCrumb);
 
     let acc = st.currentRoot.path;
@@ -620,7 +636,7 @@ export class BrowserView {
       const c = document.createElement('span');
       c.className = 'crumb' + (idx === parts.length - 1 ? ' current' : '');
       c.textContent = part;
-      c.onclick = () => this.loadDir(targetPath);
+      c.onclick = () => this.loadDir(targetPath, { reset: true });
       bc.appendChild(c);
     });
 
@@ -652,7 +668,7 @@ export class BrowserView {
       b.onclick = () => {
         const nextDir = active ? (st.sortDir === 'asc' ? 'desc' : 'asc') : 'asc';
         this.store.set({ sortBy: s.key, sortDir: nextDir, page: 1 });
-        this.recompute();
+        this.recompute({ resetScroll: true });
       };
       sortGroup.appendChild(b);
     });
@@ -728,12 +744,18 @@ export class BrowserView {
     }
 
     body.appendChild(this.renderFooterSummary(st.page, totalPages, total, st.visibleItems));
-
     this.rootEl.appendChild(body);
 
     this.bulkContainer = document.createElement('div');
     this.rootEl.appendChild(this.bulkContainer);
     this.renderBulkBar();
+
+    if (shouldResetScroll) {
+      window.scrollTo(0, 0);
+    } else if (savedY > 0) {
+      window.scrollTo(0, savedY);
+      requestAnimationFrame(() => window.scrollTo(0, savedY));
+    }
   }
 
   renderTable(items, st) {
@@ -916,8 +938,7 @@ export class BrowserView {
 
       const goPage = (p) => {
         this.store.set({ page: p });
-        this.render();
-        window.scrollTo(0, 0);
+        this.render({ resetScroll: true });
       };
 
       if (page > 1) {
@@ -959,7 +980,6 @@ export class BrowserView {
     totalEl.textContent = `Всего: ${total}`;
     wrap.appendChild(totalEl);
 
-    // Статистика: скрываем только если 0 папок и все файлы одного расширения
     const { getExt } = this.format;
     let dirsCount = 0;
     const extCounts = new Map();
@@ -1006,11 +1026,12 @@ export class BrowserView {
 
     const allFiles = st.visibleItems.filter((i) => !i.isDir);
     const allSelected = allFiles.length > 0 && allFiles.every((f) => sel.has(f.path));
+    const sameExtMatches = allFiles.filter((f) => exts.has(getExt(f.name)));
+    const extBtnActive = this.extSelectActive || (sameExtMatches.length > 1 && sameExtMatches.every((f) => sel.has(f.path)) && !allSelected);
 
     const bar = document.createElement('div');
     bar.className = 'bulk-bar';
 
-    // Строка 1 (справа): [Теги] [*.ext] [Все / Снять]
     const row1 = document.createElement('div');
     row1.className = 'bulk-row';
 
@@ -1021,8 +1042,6 @@ export class BrowserView {
       browser: this
     });
 
-    const sameExtMatches = allFiles.filter((f) => exts.has(getExt(f.name)));
-    const extBtnActive = this.extSelectActive || (sameExtMatches.length > 1 && sameExtMatches.every((f) => sel.has(f.path)) && !allSelected);
     const extBtn = document.createElement('button');
     extBtn.className = 'btn sm' + (extBtnActive ? ' active' : '');
     extBtn.textContent = extLabel;
@@ -1038,7 +1057,6 @@ export class BrowserView {
 
     row1.append(slotRow1, extBtn, toggleAllBtn);
 
-    // Строка 2: Выбрано: N (слева) | [Пано] [В Vault] (справа)
     const row2 = document.createElement('div');
     row2.className = 'bulk-row row-between';
 
