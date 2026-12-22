@@ -1,5 +1,5 @@
 function buildResizeMarkers(cw, ch) {
-  const markers = [{ w: cw, h: ch, label: 'Ориг', isOrig: true }];
+  const markers = [{ w: cw, h: ch, label: `Ориг (${cw}×${ch})`, isOrig: true }];
   const maxDim = Math.max(cw, ch);
   const ratio = cw / ch;
   const raw = [];
@@ -9,11 +9,11 @@ function buildResizeMarkers(cw, ch) {
     const target = k * 1000;
     if (target < cw) {
       const h = Math.max(2, Math.round(target / ratio / 2) * 2);
-      raw.push({ w: target, h, label: `${target}×${h}` });
+      raw.push({ w: target, h, label: `${target} × ${h}` });
     }
     if (target < ch) {
       const w = Math.max(2, Math.round(target * ratio / 2) * 2);
-      raw.push({ w, h: target, label: `${w}×${target}` });
+      raw.push({ w, h: target, label: `${w} × ${target}` });
     }
   }
 
@@ -32,15 +32,22 @@ function buildResizeMarkers(cw, ch) {
   return markers;
 }
 
-export function openCropEditor({ file, imgSrc, naturalWidth, naturalHeight, onSave, onClose }) {
+const ICONS = {
+  reset: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>`,
+  save: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`,
+  close: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>`,
+  resize: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>`
+};
+
+export function openCropEditor({ file, fileSizeStr = '', imgSrc, naturalWidth, naturalHeight, onSave, onClose }) {
   const nw = naturalWidth;
   const nh = naturalHeight;
 
   let crop = { x: 0, y: 0, w: nw, h: nh };
   let markers = buildResizeMarkers(nw, nh);
   let selectedMarkerIdx = 0;
+  let dropdownOpen = false;
 
-  // Зум/пан рабочей области для точной подгонки краёв
   let viewScale = 1;
   let viewTx = 0;
   let viewTy = 0;
@@ -54,38 +61,38 @@ export function openCropEditor({ file, imgSrc, naturalWidth, naturalHeight, onSa
 
   root.innerHTML = `
     <div class="crop-topbar">
-      <div class="crop-dims" id="ce-dims">${nw} × ${nh}</div>
-      <div class="controls-group">
-        <button class="btn sm" id="ce-reset">Сброс</button>
-        <button class="btn sm primary" id="ce-save">Сохранить</button>
-        <button class="btn sm" id="ce-close">✕</button>
+      <div class="crop-top-btns">
+        <button class="btn sm" id="ce-reset">${ICONS.reset}<span>Сброс</span></button>
+        <button class="btn sm primary" id="ce-save">${ICONS.save}<span>Сохранить</span></button>
+        <button class="btn sm" id="ce-close">${ICONS.close}<span>Закрыть</span></button>
+        <button class="btn sm" id="ce-resize-btn">${ICONS.resize}<span>Ресайз</span></button>
       </div>
     </div>
-    <div class="crop-workspace">
-      <div class="crop-stage" id="ce-stage">
-        <div class="crop-canvas-wrap" id="ce-wrap">
-          <img class="crop-img" id="ce-img" src="${imgSrc}">
-          <div class="crop-mask-top" id="ce-m-top"></div>
-          <div class="crop-mask-bottom" id="ce-m-bot"></div>
-          <div class="crop-mask-left" id="ce-m-left"></div>
-          <div class="crop-mask-right" id="ce-m-right"></div>
-          <div class="crop-box" id="ce-box">
-            <div class="crop-grid"></div>
-            <div class="crop-handle h-nw" data-h="nw"></div>
-            <div class="crop-handle h-ne" data-h="ne"></div>
-            <div class="crop-handle h-sw" data-h="sw"></div>
-            <div class="crop-handle h-se" data-h="se"></div>
-            <div class="crop-handle h-n" data-h="n"></div>
-            <div class="crop-handle h-s" data-h="s"></div>
-            <div class="crop-handle h-w" data-h="w"></div>
-            <div class="crop-handle h-e" data-h="e"></div>
-          </div>
+    <div class="crop-resize-backdrop" id="ce-drop-bg" style="display:none">
+      <div class="crop-resize-dropdown" id="ce-markers"></div>
+    </div>
+    <div class="crop-stage" id="ce-stage">
+      <div class="crop-canvas-wrap" id="ce-wrap">
+        <img class="crop-img" id="ce-img" src="${imgSrc}">
+        <div class="crop-mask-top" id="ce-m-top"></div>
+        <div class="crop-mask-bottom" id="ce-m-bot"></div>
+        <div class="crop-mask-left" id="ce-m-left"></div>
+        <div class="crop-mask-right" id="ce-m-right"></div>
+        <div class="crop-box" id="ce-box">
+          <div class="crop-grid"></div>
+          <div class="crop-handle h-nw" data-h="nw"></div>
+          <div class="crop-handle h-ne" data-h="ne"></div>
+          <div class="crop-handle h-sw" data-h="sw"></div>
+          <div class="crop-handle h-se" data-h="se"></div>
+          <div class="crop-handle h-n" data-h="n"></div>
+          <div class="crop-handle h-s" data-h="s"></div>
+          <div class="crop-handle h-w" data-h="w"></div>
+          <div class="crop-handle h-e" data-h="e"></div>
         </div>
       </div>
-      <div class="resize-rail" id="ce-rail">
-        <div class="resize-rail-title">Ресайз</div>
-        <div class="resize-markers" id="ce-markers"></div>
-      </div>
+    </div>
+    <div class="crop-bottombar">
+      <span id="ce-info">${fileSizeStr ? fileSizeStr + ' · ' : ''}${nw}×${nh} → ${nw}×${nh}</span>
     </div>
   `;
 
@@ -94,18 +101,19 @@ export function openCropEditor({ file, imgSrc, naturalWidth, naturalHeight, onSa
   const stageEl = root.querySelector('#ce-stage');
   const wrapEl = root.querySelector('#ce-wrap');
   const boxEl = root.querySelector('#ce-box');
-  const dimsEl = root.querySelector('#ce-dims');
+  const infoEl = root.querySelector('#ce-info');
+  const resizeBtn = root.querySelector('#ce-resize-btn');
+  const dropBg = root.querySelector('#ce-drop-bg');
   const markersEl = root.querySelector('#ce-markers');
   const mTop = root.querySelector('#ce-m-top');
   const mBot = root.querySelector('#ce-m-bot');
   const mLeft = root.querySelector('#ce-m-left');
   const mRight = root.querySelector('#ce-m-right');
 
-  function updateDimsLabel() {
-    const cw = Math.round(crop.w);
-    const ch = Math.round(crop.h);
+  function updateInfoLine() {
     const m = markers[selectedMarkerIdx] || markers[0];
-    dimsEl.textContent = m.isOrig ? `${cw} × ${ch}` : `${cw}×${ch} → ${m.w}×${m.h}`;
+    const sizePart = fileSizeStr ? `${fileSizeStr} · ` : '';
+    infoEl.textContent = `${sizePart}${nw}×${nh} → ${m.w}×${m.h}`;
   }
 
   function renderMarkers() {
@@ -124,64 +132,36 @@ export function openCropEditor({ file, imgSrc, naturalWidth, naturalHeight, onSa
 
     markersEl.innerHTML = '';
     markers.forEach((m, idx) => {
-      const pill = document.createElement('div');
-      pill.className = 'resize-marker' + (idx === selectedMarkerIdx ? ' active' : '');
-      pill.dataset.idx = String(idx);
-      pill.textContent = m.isOrig ? `Ориг\n${m.w}×${m.h}` : m.label;
-      pill.onclick = () => {
+      const item = document.createElement('button');
+      item.className = 'crop-resize-item' + (idx === selectedMarkerIdx ? ' active' : '');
+      item.textContent = m.label;
+      item.onclick = () => {
         selectedMarkerIdx = idx;
-        renderMarkerHighlight();
-        updateDimsLabel();
+        toggleDropdown(false);
+        updateInfoLine();
       };
-      markersEl.appendChild(pill);
+      markersEl.appendChild(item);
     });
-    updateDimsLabel();
+    updateInfoLine();
   }
 
-  function renderMarkerHighlight() {
-    markersEl.querySelectorAll('.resize-marker').forEach((el) => {
-      el.classList.toggle('active', Number(el.dataset.idx) === selectedMarkerIdx);
-    });
+  function toggleDropdown(forceState) {
+    dropdownOpen = forceState !== undefined ? forceState : !dropdownOpen;
+    if (dropdownOpen) renderMarkers();
+    dropBg.style.display = dropdownOpen ? 'block' : 'none';
+    resizeBtn.classList.toggle('active', dropdownOpen);
   }
 
-  // Вертикальное ведение пальцем по ползунку-шкале маркеров
-  function selectMarkerAtY(clientY) {
-    const children = Array.from(markersEl.querySelectorAll('.resize-marker'));
-    if (!children.length) return;
-    let bestIdx = 0;
-    let bestDist = Infinity;
-    children.forEach((el, i) => {
-      const r = el.getBoundingClientRect();
-      const cy = (r.top + r.bottom) / 2;
-      const d = Math.abs(clientY - cy);
-      if (d < bestDist) {
-        bestDist = d;
-        bestIdx = i;
-      }
-    });
-    if (bestIdx !== selectedMarkerIdx) {
-      selectedMarkerIdx = bestIdx;
-      renderMarkerHighlight();
-      updateDimsLabel();
-    }
-  }
-
-  markersEl.addEventListener('touchstart', (e) => {
-    if (e.touches.length === 1) selectMarkerAtY(e.touches[0].clientY);
-  }, { passive: true });
-  markersEl.addEventListener('touchmove', (e) => {
-    if (e.touches.length === 1) {
-      if (e.cancelable) e.preventDefault();
-      selectMarkerAtY(e.touches[0].clientY);
-    }
-  }, { passive: false });
+  resizeBtn.onclick = () => toggleDropdown();
+  dropBg.onclick = (e) => {
+    if (e.target === dropBg) toggleDropdown(false);
+  };
 
   function layoutStage() {
     stageW = stageEl.clientWidth;
     stageH = stageEl.clientHeight;
-    const pad = 12;
-    const availW = Math.max(100, stageW - pad * 2);
-    const availH = Math.max(100, stageH - pad * 2);
+    const availW = Math.max(100, stageW - 24);
+    const availH = Math.max(100, stageH - 104);
     const s = Math.min(availW / nw, availH / nh);
     fitW = nw * s;
     fitH = nh * s;
@@ -212,10 +192,9 @@ export function openCropEditor({ file, imgSrc, naturalWidth, naturalHeight, onSa
     mBot.style.cssText = `left:0;top:${by + bh}px;right:0;bottom:0`;
     mLeft.style.cssText = `left:0;top:${by}px;width:${bx}px;height:${bh}px`;
     mRight.style.cssText = `left:${bx + bw}px;top:${by}px;right:0;height:${bh}px`;
-    updateDimsLabel();
+    updateInfoLine();
   }
 
-  // Тач-логика для углов/граней рамки, перемещения рамки и 2-пальцевого зума
   let activeDrag = null;
 
   stageEl.addEventListener('touchstart', (e) => {
@@ -339,6 +318,7 @@ export function openCropEditor({ file, imgSrc, naturalWidth, naturalHeight, onSa
     viewTx = 0;
     viewTy = 0;
     selectedMarkerIdx = 0;
+    toggleDropdown(false);
     applyViewTransform();
     renderBox();
     renderMarkers();
@@ -349,7 +329,9 @@ export function openCropEditor({ file, imgSrc, naturalWidth, naturalHeight, onSa
   root.querySelector('#ce-save').onclick = async () => {
     const saveBtn = root.querySelector('#ce-save');
     saveBtn.disabled = true;
-    saveBtn.textContent = 'Сохранение...';
+    const labelEl = saveBtn.querySelector('span');
+    if (labelEl) labelEl.textContent = '...';
+    renderMarkers();
     const m = markers[selectedMarkerIdx] || markers[0];
     try {
       await onSave({
@@ -363,7 +345,7 @@ export function openCropEditor({ file, imgSrc, naturalWidth, naturalHeight, onSa
       destroy();
     } catch (err) {
       saveBtn.disabled = false;
-      saveBtn.textContent = 'Сохранить';
+      if (labelEl) labelEl.textContent = 'Сохранить';
       alert('Ошибка сохранения: ' + err.message);
     }
   };
@@ -382,5 +364,14 @@ export function openCropEditor({ file, imgSrc, naturalWidth, naturalHeight, onSa
     renderMarkers();
   });
 
-  return { destroy };
+  return {
+    destroy,
+    handleBack: () => {
+      if (dropdownOpen) {
+        toggleDropdown(false);
+        return true;
+      }
+      return false;
+    }
+  };
 }

@@ -177,8 +177,10 @@ export async function init(api) {
     function startCrop(cur) {
       if (!img.naturalWidth || !img.naturalHeight) return;
       const curVerUrl = api.native.mediaUrl(cur.path, 0, `${cur.size || 0}_${cur.mtime || 0}`);
+      const sizeStr = cur.size != null ? api.format.formatSize(cur.size) : '';
       activeCropEditor = openCropEditor({
         file: cur,
+        fileSizeStr: sizeStr,
         imgSrc: curVerUrl,
         naturalWidth: img.naturalWidth,
         naturalHeight: img.naturalHeight,
@@ -378,7 +380,9 @@ export async function init(api) {
 
   api.events.on('system:back', (ctx) => {
     if (!ctx.handled && activeCropEditor) {
-      activeCropEditor.destroy();
+      if (!activeCropEditor.handleBack()) {
+        activeCropEditor.destroy();
+      }
       ctx.handled = true;
       return;
     }
