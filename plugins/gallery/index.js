@@ -30,9 +30,11 @@ export async function init(api) {
 
   let galleryCfg = await api.settings.loadPluginConfig('gallery', {
     allowed_sdcard_dirs: DEFAULT_ALLOWED_DIRS,
+    favorite_dirs: [],
     pageSize: 48
   });
   galleryCfg.allowed_sdcard_dirs = normalizeDirs(galleryCfg.allowed_sdcard_dirs);
+  galleryCfg.favorite_dirs = normalizeDirs(galleryCfg.favorite_dirs || []);
   galleryCfg.pageSize = Math.min(1000, Math.max(10, Number(galleryCfg.pageSize) || 48));
 
   api.store.set({
@@ -51,6 +53,30 @@ export async function init(api) {
     error: null
   });
 
+  const isFavoriteDir = (p) => {
+    const clean = String(p || '').replace(/\/+$/, '');
+    return (galleryCfg.favorite_dirs || []).includes(clean);
+  };
+
+  const toggleFavoriteDir = async (p) => {
+    const clean = String(p || '').replace(/\/+$/, '');
+    if (!clean) return false;
+    const cur = galleryCfg.favorite_dirs || [];
+    const exists = cur.includes(clean);
+    const nextFavs = exists ? cur.filter((x) => x !== clean) : [...cur, clean];
+    galleryCfg = { ...galleryCfg, favorite_dirs: nextFavs };
+    await api.settings.savePluginConfig('gallery', galleryCfg);
+    return !exists;
+  };
+
+  const removeFavoriteDir = async (p) => {
+    const clean = String(p || '').replace(/\/+$/, '');
+    const cur = galleryCfg.favorite_dirs || [];
+    if (!cur.includes(clean)) return;
+    galleryCfg = { ...galleryCfg, favorite_dirs: cur.filter((x) => x !== clean) };
+    await api.settings.savePluginConfig('gallery', galleryCfg);
+  };
+
   const browser = new BrowserView({
     rootEl: null,
     store: api.store,
@@ -58,8 +84,12 @@ export async function init(api) {
     slots: api.slots,
     format: api.format,
     getAllowedDirs: () => galleryCfg.allowed_sdcard_dirs || [],
+    getFavoriteDirs: () => galleryCfg.favorite_dirs || [],
+    isFavoriteDir,
+    toggleFavoriteDir,
     confirmFn: (opts) => api.ui.confirm(opts),
     onFolderDeleted: async (deletedPath) => {
+      await removeFavoriteDir(deletedPath);
       if (api.vault?.isInsideVault(deletedPath)) {
         const vRoot = api.vault.getConfig().vaultDir.replace(/\/+$/, '');
         const rel = deletedPath.slice(vRoot.length).replace(/^\/+|\/+$/g, '');

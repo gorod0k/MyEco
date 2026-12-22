@@ -386,3 +386,14 @@
   font-variant-numeric: tabular-nums;
   pointer-events: none;
 }
+
+.root-section-title {
+  padding: 8px 14px 6px 14px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--border);
+}

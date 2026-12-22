@@ -33,18 +33,28 @@ function viewModeSvg(mode, cols) {
   return `<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="display:block"><rect x="2" y="5" width="4" height="6" rx="0.8"/><rect x="7.3" y="5" width="4" height="6" rx="0.8"/><rect x="12.6" y="5" width="4" height="6" rx="0.8"/><rect x="18" y="5" width="4" height="6" rx="0.8"/><rect x="2" y="13" width="4" height="6" rx="0.8"/><rect x="7.3" y="13" width="4" height="6" rx="0.8"/><rect x="12.6" y="13" width="4" height="6" rx="0.8"/><rect x="18" y="13" width="4" height="6" rx="0.8"/></svg>`;
 }
 
+function starSvg(filled, size = 15) {
+  if (filled) {
+    return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="#f59e0b" stroke="#f59e0b" stroke-width="2" style="display:block;flex-shrink:0"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>`;
+  }
+  return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" style="display:block;flex-shrink:0"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>`;
+}
+
 function infoSvg() {
   return `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:block"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><circle cx="12" cy="8" r="1.2" fill="currentColor" stroke="none"/></svg>`;
 }
 
 export class BrowserView {
-  constructor({ rootEl, store, events, slots, format, getAllowedDirs, confirmFn, onFolderDeleted }) {
+  constructor({ rootEl, store, events, slots, format, getAllowedDirs, getFavoriteDirs, isFavoriteDir, toggleFavoriteDir, confirmFn, onFolderDeleted }) {
     this.rootEl = rootEl;
     this.store = store;
     this.events = events;
     this.slots = slots;
     this.format = format;
     this.getAllowedDirs = getAllowedDirs;
+    this.getFavoriteDirs = getFavoriteDirs || (() => []);
+    this.isFavoriteDir = isFavoriteDir || (() => false);
+    this.toggleFavoriteDir = toggleFavoriteDir || (async () => false);
     this.confirmFn = confirmFn;
     this.onFolderDeleted = onFolderDeleted;
 
@@ -97,6 +107,22 @@ export class BrowserView {
       error: null
     });
     this.render({ resetScroll: true });
+  }
+
+  async openFavoriteDir(favPath) {
+    const cleanFav = String(favPath || '').replace(/\/+$/, '');
+    const dirs = this.getAllowedDirs();
+    const parentRoot = dirs
+      .map((d) => String(d).replace(/\/+$/, ''))
+      .find((d) => cleanFav === d || cleanFav.startsWith(d + '/'));
+
+    if (parentRoot) {
+      const title = parentRoot.split('/').pop() || parentRoot;
+      this.store.set({ currentRoot: { path: parentRoot, title } });
+      await this.loadDir(cleanFav, { reset: true });
+    } else {
+      await this.openRoot(cleanFav);
+    }
   }
 
   async openRoot(path) {
@@ -499,8 +525,9 @@ export class BrowserView {
           <tr><td>Типы файлов</td><td>${this.esc(topExts)}</td></tr>
           <tr id="fi-rec-row" style="display:none"><td>С подпапками</td><td id="fi-rec-val">...</td></tr>
         </table>
-        <div class="controls-group" style="margin-top:4px">
+        <div class="controls-group" style="margin-top:4px;justify-content:space-between">
           <button class="btn sm" id="fi-walk">Посчитать с подпапками</button>
+          <button class="btn sm" id="fi-fav"></button>
         </div>
       </div>
     `;
@@ -512,6 +539,18 @@ export class BrowserView {
       this.closeInfoModal = null;
     };
     this.closeInfoModal = close;
+
+    const favBtn = card.querySelector('#fi-fav');
+    const syncFavBtn = (isFav) => {
+      favBtn.className = 'btn sm' + (isFav ? ' active' : '');
+      favBtn.innerHTML = `${starSvg(isFav, 14)} <span>${isFav ? 'В избранном' : 'В избранное'}</span>`;
+    };
+    syncFavBtn(this.isFavoriteDir(st.currentPath));
+    favBtn.onclick = async () => {
+      const nowFav = await this.toggleFavoriteDir(st.currentPath);
+      syncFavBtn(nowFav);
+      await window.Native.call('system.toast', { text: nowFav ? 'Папка добавлена в избранное' : 'Убрано из избранного' });
+    };
 
     card.querySelector('#fi-close').onclick = close;
     backdrop.onclick = (e) => { if (e.target === backdrop) close(); };
@@ -554,7 +593,44 @@ export class BrowserView {
     const body = document.createElement('main');
     body.className = 'browser-body';
 
-    if (!dirs.length) {
+    const favs = this.getFavoriteDirs();
+    if (favs.length > 0) {
+      const favTitle = document.createElement('div');
+      favTitle.className = 'root-section-title';
+      favTitle.textContent = 'Избранное';
+      body.appendChild(favTitle);
+
+      favs.forEach((favPath) => {
+        const clean = String(favPath).replace(/\/+$/, '');
+        const name = clean.split('/').pop() || clean;
+        const row = document.createElement('div');
+        row.className = 'root-list-item';
+        row.innerHTML = `
+          ${starSvg(true, 22)}
+          <div style="min-width:0;flex:1">
+            <div class="root-list-title">${this.esc(name)}</div>
+            <div class="root-list-path">${this.esc(clean)}</div>
+          </div>
+          <button class="btn sm icon-btn" title="Убрать из избранного">✕</button>
+        `;
+        row.querySelector('button').onclick = async (e) => {
+          e.stopPropagation();
+          await this.toggleFavoriteDir(clean);
+          this.render();
+        };
+        row.onclick = () => this.openFavoriteDir(clean);
+        body.appendChild(row);
+      });
+    }
+
+    if (favs.length > 0 && dirs.length > 0) {
+      const rootTitle = document.createElement('div');
+      rootTitle.className = 'root-section-title';
+      rootTitle.textContent = 'Корневые папки';
+      body.appendChild(rootTitle);
+    }
+
+    if (!dirs.length && !favs.length) {
       body.innerHTML = '<div class="empty-state">Нет папок в настройках Галереи (<code>allowed_sdcard_dirs</code>)</div>';
       this.rootEl.appendChild(body);
       return;

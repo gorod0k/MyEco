@@ -3,6 +3,14 @@ import { TouchController } from './TouchController.js';
 
 export const order = 10;
 
+function SHARE_SVG() {
+  return `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:block"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>`;
+}
+
+function CROP_SVG() {
+  return `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:block"><path d="M6 2v14a2 2 0 0 0 2 2h14"/><path d="M18 22V8a2 2 0 0 0-2-2H2"/></svg>`;
+}
+
 const SUPPORTED_EXTS = ['jpg', 'jpeg', 'png', 'webp', 'gif', 'svg', 'avif', 'bmp', 'heic', 'heif'];
 
 export async function init(api) {
@@ -55,7 +63,6 @@ export async function init(api) {
           ${rows.map(([k, v]) => `<tr><td>${k}</td><td>${esc(v)}</td></tr>`).join('')}
         </table>
         <div class="controls-group" style="margin-top:6px">
-          <button class="btn sm" id="meta-share">Поделиться</button>
           <button class="btn sm" id="meta-open">Открыть внешним...</button>
         </div>
       </div>
@@ -72,7 +79,6 @@ export async function init(api) {
 
     card.querySelector('#meta-close').onclick = close;
     backdrop.onclick = (e) => { if (e.target === backdrop) close(); };
-    card.querySelector('#meta-share').onclick = () => api.native.call('system.share', { paths: [file.path] });
     card.querySelector('#meta-open').onclick = () => api.native.call('system.openExternal', { path: file.path });
   }
 
@@ -102,10 +108,16 @@ export async function init(api) {
     const slotTop = document.createElement('div');
     slotTop.className = 'controls-group';
 
+    const shareBtn = document.createElement('button');
+    shareBtn.className = 'btn sm icon-btn';
+    shareBtn.title = 'Поделиться';
+    shareBtn.innerHTML = SHARE_SVG();
+    shareBtn.onclick = () => api.native.call('system.share', { paths: [list[index].path] });
+
     const cropBtn = document.createElement('button');
-    cropBtn.className = 'btn sm';
+    cropBtn.className = 'btn sm icon-btn';
     cropBtn.title = 'Обрезать / Ресайз';
-    cropBtn.textContent = '✂️';
+    cropBtn.innerHTML = CROP_SVG();
     cropBtn.onclick = () => startCrop(list[index]);
 
     const infoBtn = document.createElement('button');
@@ -118,7 +130,7 @@ export async function init(api) {
     closeBtn.textContent = '✕';
     closeBtn.onclick = () => closeViewer();
 
-    topActions.append(slotTop, cropBtn, infoBtn, closeBtn);
+    topActions.append(slotTop, shareBtn, cropBtn, infoBtn, closeBtn);
     topBar.append(titleEl, topActions);
 
     const bottomBar = document.createElement('div');
