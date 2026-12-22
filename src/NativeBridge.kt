@@ -182,6 +182,7 @@ class NativeBridge(
             "db.listOpen" -> JSONObject().put("databases", dbManager.listOpen())
 
             "media.getExif" -> getExif(params.getString("path"))
+            "media.getAv1Encoders" -> avifHelper.inspectAv1Encoders()
             "media.editImage" -> avifHelper.editImage(
                 srcPath = params.getString("srcPath"),
                 destPath = params.getString("destPath"),

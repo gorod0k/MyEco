@@ -8,6 +8,10 @@ import android.os.Build
 import androidx.exifinterface.media.ExifInterface
 import androidx.heifwriter.AvifWriter
 import androidx.heifwriter.EncoderPreference
+import android.media.MediaCodecInfo
+import android.media.MediaCodecList
+import android.media.MediaFormat
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
@@ -372,4 +376,287 @@ class AvifHelper(private val context: Context) {
         }
     }
 
+
+    fun inspectAv1Encoders(): JSONObject {
+        val regularIndexMap = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
+            .withIndex()
+            .filter { it.value.isEncoder }
+            .associate { it.value.name to it.index }
+
+        val allEncoders = MediaCodecList(MediaCodecList.ALL_CODECS).codecInfos
+            .filter { it.isEncoder }
+
+        val targetMimes = listOf("video/av01", "image/avif")
+        val encodersJson = JSONArray()
+        val sb = StringBuilder()
+
+        val soc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Build.SOC_MODEL else "unknown"
+        sb.appendLine("=== AV1 / AVIF ENCODERS DIAGNOSTIC ===")
+        sb.appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL} | HW=${Build.HARDWARE} | SoC=$soc")
+        sb.appendLine("Android: ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) | heifwriter=1.2.0")
+
+        var hwAv1Found = false
+        var hwInRegular = false
+        var hwSupportsCq = false
+        var hwSupportsTile512 = false
+        var hwProbeSurfaceCq512 = false
+
+        for (info in allEncoders) {
+            val matchedMimes = info.supportedTypes.filter { t ->
+                val low = t.lowercase(Locale.US)
+                targetMimes.any { low == it } || low.contains("av1") || low.contains("av01") || low.contains("avif")
+            }
+            if (matchedMimes.isEmpty()) continue
+
+            val canonical = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) info.canonicalName else info.name
+            val isHw = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) info.isHardwareAccelerated else false
+            val isSw = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) info.isSoftwareOnly else false
+            val isVendor = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) info.isVendor else false
+            val isAlias = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) info.isAlias else false
+            val regIdx = regularIndexMap[info.name]
+            val inRegular = regIdx != null
+
+            for (mime in matchedMimes) {
+                val caps = try {
+                    info.getCapabilitiesForType(mime)
+                } catch (_: Throwable) {
+                    continue
+                }
+
+                val encCaps = caps.encoderCapabilities
+                val vidCaps = caps.videoCapabilities
+
+                val cqSupported = encCaps?.isBitrateModeSupported(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CQ) == true
+                val vbrSupported = encCaps?.isBitrateModeSupported(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR) == true
+                val cbrSupported = encCaps?.isBitrateModeSupported(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR) == true
+                val cbrFdSupported = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && encCaps != null) {
+                    encCaps.isBitrateModeSupported(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR_FD)
+                } else false
+
+                val qualityRange = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && encCaps != null) {
+                    encCaps.qualityRange?.let { "${it.lower}..${it.upper}" } ?: "n/a"
+                } else "n/a"
+                val complexityRange = encCaps?.complexityRange?.let { "${it.lower}..${it.upper}" } ?: "n/a"
+
+                val tileAndSizes = listOf(
+                    64 to 64,
+                    128 to 128,
+                    256 to 256,
+                    512 to 512,
+                    1024 to 1024,
+                    1920 to 1080,
+                    3840 to 2160,
+                    4000 to 3000,
+                    4096 to 4096,
+                    8192 to 8192
+                )
+                val sizeSupportList = tileAndSizes.map { (w, h) ->
+                    val ok = vidCaps?.isSizeSupported(w, h) == true
+                    val fps = if (ok && vidCaps != null) {
+                        try {
+                            val r = vidCaps.getSupportedFrameRatesFor(w, h)
+                            "@${r.upper.toInt()}fps"
+                        } catch (_: Throwable) { "" }
+                    } else ""
+                    "${w}x${h}:${if (ok) "OK$fps" else "NO"}"
+                }
+
+                val colorNames = caps.colorFormats.map { cf ->
+                    "${colorFormatName(cf)}(0x${Integer.toHexString(cf)})"
+                }
+                val profileNames = caps.profileLevels.map { pl ->
+                    "${av1ProfileName(pl.profile)}/${av1LevelName(pl.level)}"
+                }.distinct()
+
+                val featureNames = listOf(
+                    "intra-refresh",
+                    "qp-bounds",
+                    "encoding-statistics",
+                    "hdr-editing",
+                    "roi",
+                    "low-latency",
+                    "multiple-frames",
+                    "frame-parsing"
+                ).mapNotNull { feat ->
+                    val sup = try { caps.isFeatureSupported(feat) } catch (_: Throwable) { false }
+                    val req = try { caps.isFeatureRequired(feat) } catch (_: Throwable) { false }
+                    when {
+                        req -> "$feat(REQ)"
+                        sup -> feat
+                        else -> null
+                    }
+                }
+
+                val probe512SurfaceCq = probeAv1Format(
+                    caps, mime, 512, 512,
+                    MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface,
+                    MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CQ, 75, false
+                )
+                val probes = listOf(
+                    "512x512 Surface CQ(75)" to probe512SurfaceCq,
+                    "512x512 YUVFlex CQ(75)" to probeAv1Format(caps, mime, 512, 512, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CQ, 75, false),
+                    "512x512 Surface VBR" to probeAv1Format(caps, mime, 512, 512, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR, null, false),
+                    "1024x1024 Surface CQ(75)" to probeAv1Format(caps, mime, 1024, 1024, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CQ, 75, false),
+                    "4000x3000 Surface CQ(75)" to probeAv1Format(caps, mime, 4000, 3000, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CQ, 75, false),
+                    "4000x3000 Surface VBR" to probeAv1Format(caps, mime, 4000, 3000, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR, null, false),
+                    "512x512 Surface CQ 10bit" to probeAv1Format(caps, mime, 512, 512, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CQ, 75, true)
+                )
+
+                if (isHw && mime.equals("video/av01", ignoreCase = true)) {
+                    hwAv1Found = true
+                    if (inRegular) hwInRegular = true
+                    if (cqSupported) hwSupportsCq = true
+                    if (vidCaps?.isSizeSupported(512, 512) == true) hwSupportsTile512 = true
+                    if (probe512SurfaceCq) hwProbeSurfaceCq512 = true
+                }
+
+                val maxInst = caps.maxSupportedInstances
+                val wRange = vidCaps?.supportedWidths?.let { "${it.lower}..${it.upper}" } ?: "n/a"
+                val hRange = vidCaps?.supportedHeights?.let { "${it.lower}..${it.upper}" } ?: "n/a"
+                val align = if (vidCaps != null) "${vidCaps.widthAlignment}x${vidCaps.heightAlignment}" else "n/a"
+                val brRange = vidCaps?.bitrateRange?.let { "${it.lower}..${it.upper}" } ?: "n/a"
+                val fpsRange = vidCaps?.supportedFrameRates?.let { "${it.lower}..${it.upper}" } ?: "n/a"
+                val perfPoints = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && vidCaps != null) {
+                    vidCaps.supportedPerformancePoints?.joinToString(", ") { it.toString() }.orEmpty().ifBlank { "none" }
+                } else "n/a"
+
+                sb.appendLine("")
+                sb.appendLine("Codec: ${info.name} (canonical=$canonical)")
+                sb.appendLine("  mime=$mime | HW=$isHw | SW=$isSw | vendor=$isVendor | alias=$isAlias | inRegular=$inRegular (idx=${regIdx ?: -1}) | maxInst=$maxInst")
+                sb.appendLine("  bitrateModes: CQ=$cqSupported, VBR=$vbrSupported, CBR=$cbrSupported, CBR_FD=$cbrFdSupported")
+                sb.appendLine("  qualityRange=$qualityRange | complexityRange=$complexityRange")
+                sb.appendLine("  widths=$wRange | heights=$hRange | align=$align | bitrate=$brRange | fps=$fpsRange")
+                sb.appendLine("  tiles/sizes: ${sizeSupportList.joinToString(", ")}")
+                sb.appendLine("  colorFormats: ${colorNames.joinToString(", ")}")
+                sb.appendLine("  profiles/levels: ${profileNames.joinToString(", ").ifBlank { "none" }}")
+                sb.appendLine("  features: ${featureNames.joinToString(", ").ifBlank { "none" }}")
+                sb.appendLine("  perfPoints: $perfPoints")
+                sb.appendLine("  defaultFormat: ${caps.defaultFormat}")
+                sb.appendLine("  formatProbes:")
+                probes.forEach { (label, ok) ->
+                    sb.appendLine("    - $label => ${if (ok) "SUPPORTED" else "NO"}")
+                }
+
+                encodersJson.put(
+                    JSONObject()
+                        .put("name", info.name)
+                        .put("canonicalName", canonical)
+                        .put("mime", mime)
+                        .put("isHardwareAccelerated", isHw)
+                        .put("isSoftwareOnly", isSw)
+                        .put("isVendor", isVendor)
+                        .put("isAlias", isAlias)
+                        .put("inRegularCodecs", inRegular)
+                        .put("regularIndex", regIdx ?: -1)
+                        .put("maxSupportedInstances", maxInst)
+                        .put("cqSupported", cqSupported)
+                        .put("vbrSupported", vbrSupported)
+                        .put("cbrSupported", cbrSupported)
+                        .put("cbrFdSupported", cbrFdSupported)
+                        .put("qualityRange", qualityRange)
+                        .put("complexityRange", complexityRange)
+                        .put("widths", wRange)
+                        .put("heights", hRange)
+                        .put("alignment", align)
+                        .put("bitrateRange", brRange)
+                        .put("fpsRange", fpsRange)
+                        .put("sizes", JSONArray(sizeSupportList))
+                        .put("colorFormats", JSONArray(colorNames))
+                        .put("profiles", JSONArray(profileNames))
+                        .put("features", JSONArray(featureNames))
+                )
+            }
+        }
+
+        sb.appendLine("")
+        sb.appendLine("=== SUMMARY FOR AvifWriter ===")
+        sb.appendLine("HW AV1 encoder present: $hwAv1Found (inRegular=$hwInRegular)")
+        if (!hwAv1Found) {
+            sb.appendLine("Note: Аппаратный AV1-энкодер не найден, кодирование идёт на CPU (отсюда нагрев).")
+        } else {
+            sb.appendLine("HW CQ=$hwSupportsCq | HW 512x512=$hwSupportsTile512 | Probe(512x512+Surface+CQ)=$hwProbeSurfaceCq512")
+            if (!hwInRegular || !hwSupportsCq || !hwSupportsTile512 || !hwProbeSurfaceCq512) {
+                sb.appendLine("Note: Есть ограничения у HW-энкодера; возможен откат AvifWriter в SOFTWARE_ENCODER_ONLY.")
+            }
+        }
+
+        return JSONObject()
+            .put("encoders", encodersJson)
+            .put("report", sb.toString().trimEnd())
+    }
+
+    private fun probeAv1Format(
+        caps: MediaCodecInfo.CodecCapabilities,
+        mime: String,
+        w: Int,
+        h: Int,
+        colorFormat: Int,
+        bitrateMode: Int,
+        quality: Int?,
+        bit10: Boolean
+    ): Boolean {
+        return try {
+            val fmt = MediaFormat.createVideoFormat(mime, w, h)
+            fmt.setInteger(MediaFormat.KEY_COLOR_FORMAT, colorFormat)
+            fmt.setInteger(MediaFormat.KEY_BITRATE_MODE, bitrateMode)
+            if (bitrateMode == MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CQ && quality != null) {
+                fmt.setInteger(MediaFormat.KEY_QUALITY, quality)
+            } else {
+                fmt.setInteger(MediaFormat.KEY_BIT_RATE, 2_000_000)
+            }
+            fmt.setInteger(MediaFormat.KEY_FRAME_RATE, 1)
+            fmt.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 0)
+            if (bit10) {
+                fmt.setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AV1ProfileMain10)
+            }
+            caps.isFormatSupported(fmt)
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun colorFormatName(cf: Int): String = when (cf) {
+        MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface -> "Surface"
+        MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible -> "YUV420Flexible"
+        MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Planar -> "YUV420Planar"
+        MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420PackedPlanar -> "YUV420PackedPlanar"
+        MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar -> "YUV420SemiPlanar"
+        MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420PackedSemiPlanar -> "YUV420PackedSemiPlanar"
+        54 -> "YUVP010"
+        0x7F00A010 -> "ABGR2101010"
+        0x7FA30C04, 0x7FA30C06 -> "QCOM_YUV420SemiPlanar"
+        else -> "ColorFmt"
+    }
+
+    private fun av1ProfileName(profile: Int): String = when (profile) {
+        MediaCodecInfo.CodecProfileLevel.AV1ProfileMain8 -> "Main8"
+        MediaCodecInfo.CodecProfileLevel.AV1ProfileMain10 -> "Main10"
+        MediaCodecInfo.CodecProfileLevel.AV1ProfileMain10HDR10 -> "Main10HDR10"
+        MediaCodecInfo.CodecProfileLevel.AV1ProfileMain10HDR10Plus -> "Main10HDR10+"
+        else -> "Profile(0x${Integer.toHexString(profile)})"
+    }
+
+    private fun av1LevelName(level: Int): String = when (level) {
+        MediaCodecInfo.CodecProfileLevel.AV1Level2 -> "2.0"
+        MediaCodecInfo.CodecProfileLevel.AV1Level21 -> "2.1"
+        MediaCodecInfo.CodecProfileLevel.AV1Level22 -> "2.2"
+        MediaCodecInfo.CodecProfileLevel.AV1Level23 -> "2.3"
+        MediaCodecInfo.CodecProfileLevel.AV1Level3 -> "3.0"
+        MediaCodecInfo.CodecProfileLevel.AV1Level31 -> "3.1"
+        MediaCodecInfo.CodecProfileLevel.AV1Level32 -> "3.2"
+        MediaCodecInfo.CodecProfileLevel.AV1Level33 -> "3.3"
+        MediaCodecInfo.CodecProfileLevel.AV1Level4 -> "4.0"
+        MediaCodecInfo.CodecProfileLevel.AV1Level41 -> "4.1"
+        MediaCodecInfo.CodecProfileLevel.AV1Level42 -> "4.2"
+        MediaCodecInfo.CodecProfileLevel.AV1Level43 -> "4.3"
+        MediaCodecInfo.CodecProfileLevel.AV1Level5 -> "5.0"
+        MediaCodecInfo.CodecProfileLevel.AV1Level51 -> "5.1"
+        MediaCodecInfo.CodecProfileLevel.AV1Level52 -> "5.2"
+        MediaCodecInfo.CodecProfileLevel.AV1Level53 -> "5.3"
+        MediaCodecInfo.CodecProfileLevel.AV1Level6 -> "6.0"
+        MediaCodecInfo.CodecProfileLevel.AV1Level61 -> "6.1"
+        MediaCodecInfo.CodecProfileLevel.AV1Level62 -> "6.2"
+        MediaCodecInfo.CodecProfileLevel.AV1Level63 -> "6.3"
+        else -> "L(0x${Integer.toHexString(level)})"
+    }
 }
