@@ -259,4 +259,115 @@ class AvifHelper(private val context: Context) {
         }
         return null
     }
+
+    fun editImage(
+        srcPath: String,
+        destPath: String,
+        cropX: Int,
+        cropY: Int,
+        cropW: Int,
+        cropH: Int,
+        targetW: Int,
+        targetH: Int,
+        quality: Int
+    ): JSONObject {
+        require(Build.VERSION.SDK_INT >= 34) { "Для AvifWriter требуется Android 14+" }
+        val srcFile = File(srcPath)
+        val destFile = File(destPath)
+        require(srcFile.exists() && srcFile.isFile) { "Source not found: $srcPath" }
+
+        var srcBmp: Bitmap? = null
+        var croppedBmp: Bitmap? = null
+        var finalBmp: Bitmap? = null
+        var tmpOut: File? = null
+
+        try {
+            val source = ImageDecoder.createSource(srcFile)
+            srcBmp = ImageDecoder.decodeBitmap(source) { decoder, _, _ ->
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                decoder.setTargetColorSpace(ColorSpace.get(ColorSpace.Named.SRGB))
+            }
+
+            val sw = srcBmp.width
+            val sh = srcBmp.height
+            val cx = cropX.coerceIn(0, sw - 1)
+            val cy = cropY.coerceIn(0, sh - 1)
+            val cw = cropW.coerceIn(1, sw - cx)
+            val ch = cropH.coerceIn(1, sh - cy)
+
+            croppedBmp = if (cx == 0 && cy == 0 && cw == sw && ch == sh) {
+                srcBmp
+            } else {
+                Bitmap.createBitmap(srcBmp, cx, cy, cw, ch)
+            }
+            if (croppedBmp !== srcBmp) {
+                srcBmp.recycle()
+                srcBmp = null
+            }
+
+            val tw = targetW.coerceAtLeast(1)
+            val th = targetH.coerceAtLeast(1)
+            finalBmp = if (tw == cw && th == ch) {
+                croppedBmp
+            } else {
+                Bitmap.createScaledBitmap(croppedBmp!!, tw, th, true)
+            }
+            if (finalBmp !== croppedBmp) {
+                croppedBmp?.recycle()
+                croppedBmp = null
+            }
+
+            val exifBytes = buildExifBytes(srcFile, finalBmp!!.width, finalBmp.height)
+            tmpOut = File.createTempFile("myeco_edit_", ".avif", context.cacheDir)
+            if (tmpOut.exists()) tmpOut.delete()
+
+            var encodedOk = false
+            var lastErr: Throwable? = null
+            val encoderCandidates = intArrayOf(
+                EncoderPreference.HARDWARE_ENCODER_PREFERRED,
+                EncoderPreference.SOFTWARE_ENCODER_ONLY
+            )
+            for (encType in encoderCandidates) {
+                try {
+                    encodeWithPreference(tmpOut.absolutePath, finalBmp, quality.coerceIn(1, 100), exifBytes, encType)
+                    if (tmpOut.exists() && tmpOut.length() > 0L) {
+                        encodedOk = true
+                        break
+                    }
+                } catch (t: Throwable) {
+                    lastErr = t
+                    try { if (tmpOut.exists()) tmpOut.delete() } catch (_: Throwable) {}
+                }
+            }
+            if (!encodedOk) {
+                throw IllegalStateException(lastErr?.message ?: "AvifWriter edit failed")
+            }
+
+            destFile.parentFile?.let { if (!it.exists()) it.mkdirs() }
+            val sameFile = srcFile.canonicalFile == destFile.canonicalFile
+            tmpOut.copyTo(destFile, overwrite = true)
+            if (destFile.length() != tmpOut.length()) {
+                throw IllegalStateException("Copy verification failed")
+            }
+            destFile.setLastModified(System.currentTimeMillis())
+
+            if (!sameFile && srcFile.exists()) {
+                srcFile.delete()
+            }
+
+            return JSONObject()
+                .put("ok", true)
+                .put("destPath", destFile.absolutePath)
+                .put("width", finalBmp.width)
+                .put("height", finalBmp.height)
+                .put("size", destFile.length())
+                .put("mtime", destFile.lastModified())
+        } finally {
+            try { srcBmp?.recycle() } catch (_: Throwable) {}
+            try { croppedBmp?.recycle() } catch (_: Throwable) {}
+            try { finalBmp?.recycle() } catch (_: Throwable) {}
+            try { tmpOut?.delete() } catch (_: Throwable) {}
+        }
+    }
+
 }

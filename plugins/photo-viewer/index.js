@@ -1,3 +1,4 @@
+import { openCropEditor } from './CropEditor.js';
 import { TouchController } from './TouchController.js';
 
 export const order = 10;
@@ -7,6 +8,7 @@ const SUPPORTED_EXTS = ['jpg', 'jpeg', 'png', 'webp', 'gif', 'svg', 'avif', 'bmp
 export async function init(api) {
   let active = null;
   let closeMetaModal = null;
+  let activeCropEditor = null;
 
   async function showExifModal(file) {
     closeMetaModal?.();
@@ -100,6 +102,12 @@ export async function init(api) {
     const slotTop = document.createElement('div');
     slotTop.className = 'controls-group';
 
+    const cropBtn = document.createElement('button');
+    cropBtn.className = 'btn sm';
+    cropBtn.title = 'Обрезать / Ресайз';
+    cropBtn.textContent = '✂️';
+    cropBtn.onclick = () => startCrop(list[index]);
+
     const infoBtn = document.createElement('button');
     infoBtn.className = 'btn sm';
     infoBtn.textContent = 'ⓘ';
@@ -110,7 +118,7 @@ export async function init(api) {
     closeBtn.textContent = '✕';
     closeBtn.onclick = () => closeViewer();
 
-    topActions.append(slotTop, infoBtn, closeBtn);
+    topActions.append(slotTop, cropBtn, infoBtn, closeBtn);
     topBar.append(titleEl, topActions);
 
     const bottomBar = document.createElement('div');
@@ -160,6 +168,107 @@ export async function init(api) {
       }
     });
 
+    function formatSqlDate(ms) {
+      const d = new Date(ms);
+      const p = (n) => String(n).padStart(2, '0');
+      return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+    }
+
+    function startCrop(cur) {
+      if (!img.naturalWidth || !img.naturalHeight) return;
+      const curVerUrl = api.native.mediaUrl(cur.path, 0, `${cur.size || 0}_${cur.mtime || 0}`);
+      activeCropEditor = openCropEditor({
+        file: cur,
+        imgSrc: curVerUrl,
+        naturalWidth: img.naturalWidth,
+        naturalHeight: img.naturalHeight,
+        onClose: () => { activeCropEditor = null; },
+        onSave: async ({ cropX, cropY, cropW, cropH, targetW, targetH }) => {
+          const oldPath = cur.path;
+          const oldName = cur.name;
+          const dot = oldName.lastIndexOf('.');
+          const stem = dot > 0 ? oldName.slice(0, dot) : oldName;
+          const dir = oldPath.replace(/\/[^/]+$/, '');
+          let destName = `${stem}.avif`;
+          let destPath = `${dir}/${destName}`;
+
+          if (destPath !== oldPath) {
+            let idx = 1;
+            while (true) {
+              const ex = await api.native.call('fs.exists', { path: destPath });
+              if (!ex.exists) break;
+              destName = `${stem}_${idx}.avif`;
+              destPath = `${dir}/${destName}`;
+              idx++;
+            }
+          }
+
+          const quality = Number(api.vault?.getConfig()?.avifQuality) || 75;
+          const res = await api.native.call('media.editImage', {
+            srcPath: oldPath,
+            destPath,
+            cropX,
+            cropY,
+            cropW,
+            cropH,
+            targetW,
+            targetH,
+            quality
+          });
+
+          if (api.vault?.isInsideVault(oldPath)) {
+            const cols = await api.vault.openDb();
+            const vRoot = api.vault.getConfig().vaultDir.replace(/\/+$/, '');
+            const rel = oldPath.slice(vRoot.length).replace(/^\/+/, '');
+            const parts = rel.split('/');
+            parts.pop();
+            const relDir = parts.join('/');
+            const cands = api.vault.getPathCandidates(relDir);
+            const ph = cands.map(() => '?').join(',');
+
+            const dbRes = await api.native.call('db.query', {
+              alias: 'archivarius',
+              sql: `SELECT id, tags FROM archivarius WHERE name = ? AND path IN (${ph})`,
+              params: [oldName, ...cands]
+            });
+
+            const nowSql = formatSqlDate(Date.now());
+            for (const row of dbRes.rows || []) {
+              const tList = String(row.tags || '').split(/\s+/).map((s) => s.trim()).filter(Boolean);
+              if (!tList.some((t) => t.toLowerCase() === 'resized')) tList.push('Resized');
+              const nextTags = tList.join(' ');
+              if (cols.has('upd_at')) {
+                await api.native.call('db.execute', {
+                  alias: 'archivarius',
+                  sql: 'UPDATE archivarius SET name = ?, size = ?, changed = ?, upd_at = ?, tags = ? WHERE id = ?',
+                  params: [destName, res.size, nowSql, nowSql, nextTags, row.id]
+                });
+              } else {
+                await api.native.call('db.execute', {
+                  alias: 'archivarius',
+                  sql: 'UPDATE archivarius SET name = ?, size = ?, changed = ?, tags = ? WHERE id = ?',
+                  params: [destName, res.size, nowSql, nextTags, row.id]
+                });
+              }
+            }
+          }
+
+          await api.native.call('fs.mediaScan', { paths: [oldPath, destPath] });
+          cur.path = destPath;
+          cur.name = destName;
+          cur.size = res.size;
+          cur.mtime = res.mtime;
+          if (!Array.isArray(cur.tags)) cur.tags = [];
+          if (!cur.tags.some((t) => t.toLowerCase() === 'resized')) cur.tags.push('Resized');
+
+          showAt(index);
+          const curDir = api.store.get().currentPath;
+          if (curDir) api.browser?.loadDir(curDir);
+          api.native.call('system.toast', { text: `Сохранено: ${destName} (${res.width}×${res.height})` });
+        }
+      });
+    }
+
     async function updateMetaLine(cur) {
       let sz = cur.size;
       if (sz == null) {
@@ -189,7 +298,7 @@ export async function init(api) {
         controller.recalcLayout(false);
         updateMetaLine(cur);
       };
-      img.src = api.native.mediaUrl(cur.path);
+      img.src = api.native.mediaUrl(cur.path, 0, `${cur.size || 0}_${cur.mtime || 0}`);
       if (img.complete && img.naturalWidth > 0) {
         controller.recalcLayout(false);
         updateMetaLine(cur);
@@ -229,6 +338,7 @@ export async function init(api) {
 
     active = {
       destroy: () => {
+        activeCropEditor?.destroy();
         closeMetaModal?.();
         window.removeEventListener('resize', onResize);
         controller.destroy();
@@ -259,6 +369,11 @@ export async function init(api) {
   }
 
   api.events.on('system:back', (ctx) => {
+    if (!ctx.handled && activeCropEditor) {
+      activeCropEditor.destroy();
+      ctx.handled = true;
+      return;
+    }
     if (!ctx.handled && closeMetaModal) {
       closeMetaModal();
       ctx.handled = true;

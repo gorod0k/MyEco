@@ -862,7 +862,7 @@ export class BrowserView {
         img.loading = 'lazy';
         img.decoding = 'async';
         const thumbMax = (ext === 'heic' || ext === 'heif') ? 480 : 0;
-        img.src = window.Native.mediaUrl(item.path, thumbMax);
+        img.src = window.Native.mediaUrl(item.path, thumbMax, `${item.size}_${item.mtime}`);
         img.alt = item.name;
         thumbWrap.appendChild(img);
       } else {

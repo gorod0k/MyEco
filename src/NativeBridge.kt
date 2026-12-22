@@ -182,6 +182,17 @@ class NativeBridge(
             "db.listOpen" -> JSONObject().put("databases", dbManager.listOpen())
 
             "media.getExif" -> getExif(params.getString("path"))
+            "media.editImage" -> avifHelper.editImage(
+                srcPath = params.getString("srcPath"),
+                destPath = params.getString("destPath"),
+                cropX = params.getInt("cropX"),
+                cropY = params.getInt("cropY"),
+                cropW = params.getInt("cropW"),
+                cropH = params.getInt("cropH"),
+                targetW = params.getInt("targetW"),
+                targetH = params.getInt("targetH"),
+                quality = params.optInt("quality", 75)
+            )
             "media.convertToAvif" -> avifHelper.convertToAvif(
                 srcPath = params.getString("srcPath"),
                 destPath = params.getString("destPath"),

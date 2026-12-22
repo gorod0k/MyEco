@@ -54,9 +54,10 @@ class VirtualServer(
                     }
                   });
                 },
-                mediaUrl: function (path, maxSize) {
+                mediaUrl: function (path, maxSize, version) {
                   let url = 'https://app.local/media?path=' + encodeURIComponent(path);
                   if (maxSize) url += '&max=' + encodeURIComponent(maxSize);
+                  if (version) url += '&v=' + encodeURIComponent(version);
                   return url;
                 }
               };
