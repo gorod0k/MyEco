@@ -326,8 +326,8 @@ class AvifHelper(private val context: Context) {
             var encodedOk = false
             var lastErr: Throwable? = null
             val encoderCandidates = intArrayOf(
-                EncoderPreference.SOFTWARE_ENCODER_ONLY,
-                EncoderPreference.HARDWARE_ENCODER_PREFERRED
+                EncoderPreference.HARDWARE_ENCODER_PREFERRED,
+                EncoderPreference.SOFTWARE_ENCODER_ONLY
             )
             for (encType in encoderCandidates) {
                 try {
