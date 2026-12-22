@@ -225,8 +225,13 @@
 }
 
 .crop-topbar {
-  background: var(--surface);
-  border-bottom: 1px solid var(--border);
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 25;
+  background: rgba(15, 17, 21, 0.72);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
   padding: 8px 54px 8px 10px;
   display: flex;
   align-items: center;
@@ -242,14 +247,15 @@
 }
 
 .crop-workspace {
+  position: relative;
   flex: 1;
   min-height: 0;
-  display: flex;
+  overflow: hidden;
 }
 
 .crop-stage {
-  flex: 1;
-  position: relative;
+  position: absolute;
+  inset: 0;
   overflow: hidden;
   display: flex;
   align-items: center;
@@ -320,9 +326,15 @@
 
 /* Вертикальная шкала ресайза с маркерами */
 .resize-rail {
-  width: 84px;
-  background: var(--surface);
-  border-left: 1px solid var(--border);
+  position: absolute;
+  right: 6px;
+  top: 52px;
+  bottom: 10px;
+  width: 74px;
+  z-index: 20;
+  background: rgba(23, 26, 33, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 10px;
   display: flex;
   flex-direction: column;
   padding: 6px 4px;

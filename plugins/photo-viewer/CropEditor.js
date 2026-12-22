@@ -8,11 +8,11 @@ function buildResizeMarkers(cw, ch) {
   for (let k = maxK; k >= 1; k--) {
     const target = k * 1000;
     if (target < cw) {
-      const h = Math.max(1, Math.round(target / ratio));
+      const h = Math.max(2, Math.round(target / ratio / 2) * 2);
       raw.push({ w: target, h, label: `${target}×${h}` });
     }
     if (target < ch) {
-      const w = Math.max(1, Math.round(target * ratio));
+      const w = Math.max(2, Math.round(target * ratio / 2) * 2);
       raw.push({ w, h: target, label: `${w}×${target}` });
     }
   }
@@ -179,7 +179,7 @@ export function openCropEditor({ file, imgSrc, naturalWidth, naturalHeight, onSa
   function layoutStage() {
     stageW = stageEl.clientWidth;
     stageH = stageEl.clientHeight;
-    const pad = 28;
+    const pad = 12;
     const availW = Math.max(100, stageW - pad * 2);
     const availH = Math.max(100, stageH - pad * 2);
     const s = Math.min(availW / nw, availH / nh);

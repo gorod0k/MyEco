@@ -105,7 +105,8 @@ class VirtualServer(
                 return textResponse(404, "Not Found", "text/plain", "Not found: $filePath", noCache = true)
             }
             val maxSize = url.getQueryParameter("max")?.toIntOrNull() ?: 0
-            return streamFile(file, noCache = false, maxSize = maxSize)
+            val forceDecode = url.getQueryParameter("decode") == "1"
+            return streamFile(file, noCache = false, maxSize = maxSize, forceDecode = forceDecode)
         }
 
         val cfg = configProvider()
@@ -139,12 +140,13 @@ class VirtualServer(
             return textResponse(404, "Not Found", "text/plain", "File not found: ${target.absolutePath}", noCache = true)
         }
 
-        return streamFile(target, noCache = true, maxSize = 0)
+        return streamFile(target, noCache = true, maxSize = 0, forceDecode = false)
     }
 
-    private fun streamFile(file: File, noCache: Boolean, maxSize: Int): WebResourceResponse {
+    private fun streamFile(file: File, noCache: Boolean, maxSize: Int, forceDecode: Boolean): WebResourceResponse {
         val ext = file.name.substringAfterLast('.', "").lowercase(Locale.US)
-        if ((ext == "heic" || ext == "heif") && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        val needNativeDecode = (ext == "heic" || ext == "heif" || (ext == "avif" && (maxSize > 0 || forceDecode)))
+        if (needNativeDecode && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             try {
                 val source = ImageDecoder.createSource(file)
                 val bmp = ImageDecoder.decodeBitmap(source) { decoder, info, _ ->

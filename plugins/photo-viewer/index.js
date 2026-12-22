@@ -298,7 +298,15 @@ export async function init(api) {
         controller.recalcLayout(false);
         updateMetaLine(cur);
       };
-      img.src = api.native.mediaUrl(cur.path, 0, `${cur.size || 0}_${cur.mtime || 0}`);
+      const ver = `${cur.size || 0}_${cur.mtime || 0}`;
+      img.onerror = () => {
+        if (!img.dataset.decodedFallback && cur.name.toLowerCase().endsWith('.avif')) {
+          img.dataset.decodedFallback = '1';
+          img.src = api.native.mediaUrl(cur.path, 0, ver) + '&decode=1';
+        }
+      };
+      delete img.dataset.decodedFallback;
+      img.src = api.native.mediaUrl(cur.path, 0, ver);
       if (img.complete && img.naturalWidth > 0) {
         controller.recalcLayout(false);
         updateMetaLine(cur);

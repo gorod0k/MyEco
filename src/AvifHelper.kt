@@ -305,8 +305,10 @@ class AvifHelper(private val context: Context) {
                 srcBmp = null
             }
 
-            val tw = targetW.coerceAtLeast(1)
-            val th = targetH.coerceAtLeast(1)
+            val rawTw = targetW.coerceAtLeast(2)
+            val rawTh = targetH.coerceAtLeast(2)
+            val tw = if (rawTw % 2 != 0) rawTw - 1 else rawTw
+            val th = if (rawTh % 2 != 0) rawTh - 1 else rawTh
             finalBmp = if (tw == cw && th == ch) {
                 croppedBmp
             } else {
