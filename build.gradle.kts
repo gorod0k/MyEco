@@ -26,7 +26,7 @@ android {
             create("persistent") {
                 val ksFile = file("${layout.buildDirectory.get().asFile}/release.keystore")
                 ksFile.parentFile.mkdirs()
-                ksFile.writeBytes(Base64.getDecoder().decode(ksB64.trim()))
+                ksFile.writeBytes(Base64.getMimeDecoder().decode(ksB64.trim()))
                 storeFile = ksFile
                 storePassword = System.getenv("KEYSTORE_PASSWORD")
                 keyAlias = System.getenv("KEY_ALIAS")
