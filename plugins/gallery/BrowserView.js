@@ -615,6 +615,7 @@ export class BrowserView {
           <button class="btn sm" id="fi-walk">Посчитать с подпапками</button>
           <button class="btn sm" id="fi-fav"></button>
         </div>
+        <div class="controls-group" id="fi-slot-actions" style="display:none;margin-top:2px"></div>
       </div>
     `;
     backdrop.appendChild(card);
@@ -625,6 +626,17 @@ export class BrowserView {
       this.closeInfoModal = null;
     };
     this.closeInfoModal = close;
+
+    const slotEl = card.querySelector('#fi-slot-actions');
+    if (slotEl) {
+      this.slots.renderInto('browser:folder-info-actions', slotEl, {
+        path: st.currentPath,
+        items: st.rawItems,
+        close,
+        browser: this
+      });
+      if (slotEl.childNodes.length > 0) slotEl.style.display = 'flex';
+    }
 
     const favBtn = card.querySelector('#fi-fav');
     const syncFavBtn = (isFav) => {
