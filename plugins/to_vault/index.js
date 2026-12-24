@@ -130,6 +130,14 @@ export async function init(api) {
   let pollTimer = null;
   let pollingBusy = false;
   let bgBarEl = null;
+  const pendingVideoSummaries = [];
+
+  function flushVideoSummaries() {
+    if (pendingVideoSummaries.length === 0) return;
+    if (document.querySelector('.tv-overlay, .crop-overlay, .modal-backdrop')) return;
+    const stats = pendingVideoSummaries.shift();
+    if (stats) showSummaryModal(stats);
+  }
 
   function isInsideVault(p) {
     if (!p || !cfg.vaultDir) return false;
@@ -397,12 +405,19 @@ export async function init(api) {
 
           if (!tableCols) tableCols = await openDb();
           const addedStr = formatSqlDate(Date.now());
+          manifest.movedNames = manifest.movedNames || [];
+          manifest.notes = manifest.notes || [];
+          manifest.skippedDisk = manifest.skippedDisk || 0;
+          manifest.totalOrigBytes = manifest.totalOrigBytes || 0;
+          manifest.totalFinalBytes = manifest.totalFinalBytes || 0;
+
           let finalName = '';
           let finalPath = '';
           let finalSize = task.origSize;
           let extraTag = '';
           let skippedDisk = false;
           let movedOk = false;
+          let renamedName = '';
 
           if (res.status === 'converted' && res.outPath) {
             const outSt = await api.native.call('fs.stat', { path: res.outPath });
@@ -412,6 +427,7 @@ export async function init(api) {
               finalName = unique.fileName;
               finalPath = unique.destPath;
               finalSize = outSt.size;
+              if (unique.renamed) renamedName = unique.fileName;
               movedOk = true;
             }
           }
@@ -422,11 +438,14 @@ export async function init(api) {
               const unique = await resolveUniqueDest(task.targetDir, task.stem, task.ext, task.origSize);
               if (unique.skippedDisk) {
                 skippedDisk = true;
+                manifest.skippedDisk++;
+                manifest.notes.push(`Пропущен (есть на диске с тем же размером): ${unique.fileName}`);
               } else {
                 await api.native.call('fs.move', { from: task.srcPath, to: unique.destPath, overwrite: false });
                 finalName = unique.fileName;
                 finalPath = unique.destPath;
                 finalSize = srcSt.size;
+                if (unique.renamed) renamedName = unique.fileName;
                 movedOk = true;
               }
             }
@@ -452,6 +471,20 @@ export async function init(api) {
               try {
                 await api.native.call('fs.delete', { path: task.srcPath, recursive: false });
               } catch (_) {}
+              manifest.convertedCount = (manifest.convertedCount || 0) + 1;
+              manifest.totalOrigBytes += task.origSize;
+              manifest.totalFinalBytes += finalSize;
+              manifest.savedBytes = (manifest.savedBytes || 0) + Math.max(0, task.origSize - finalSize);
+              if (renamedName) manifest.notes.push(`Переименован: ${renamedName}`);
+            } else {
+              if (res.status === 'skip_av1') {
+                manifest.notes.push(`Уже в AV1 (перенесён оригинал): ${task.origName}`);
+              } else if (res.status === 'skip_ratio') {
+                manifest.notes.push(`AV1 > 90% (перенесён оригинал): ${task.origName}`);
+              } else if (res.status === 'error') {
+                manifest.notes.push(`${res.note || 'Ошибка кодирования'} (перенесён оригинал, тег av1_err): ${task.origName}`);
+              }
+              if (renamedName) manifest.notes.push(`Переименован при конфликте: ${renamedName}`);
             }
 
             await api.native.call('fs.mediaScan', { paths: [finalPath, task.srcPath] });
@@ -459,10 +492,7 @@ export async function init(api) {
             touchedDirs.add(srcDir);
             touchedDirs.add(task.targetDir);
             manifest.processedCount = (manifest.processedCount || 0) + 1;
-            if (res.status === 'converted') {
-              manifest.convertedCount = (manifest.convertedCount || 0) + 1;
-              manifest.savedBytes = (manifest.savedBytes || 0) + Math.max(0, task.origSize - finalSize);
-            }
+            manifest.movedNames.push(finalName);
           }
 
           manifest.finishedIndices = Array.from(new Set([...(manifest.finishedIndices || []), res.idx]));
@@ -488,7 +518,24 @@ export async function init(api) {
             ? `Отменено: в Vault перенесено ${doneTotal} из ${tasks.length}`
             : `Видео в Vault готовы: ${doneTotal} (AV1: ${convTotal}${savedStr})`;
 
-          api.native.call('system.toast', { text: msg });
+          const notes = [...(manifest.notes || [])];
+          if (finInfo.canceled) {
+            notes.push(`Очередь остановлена (перенесено ${doneTotal} из ${tasks.length})`);
+          }
+
+          pendingVideoSummaries.push({
+            moved: doneTotal,
+            skippedUser: 0,
+            skippedDisk: manifest.skippedDisk || 0,
+            avifCount: convTotal,
+            codecLabel: 'AV1',
+            totalOrigBytes: manifest.totalOrigBytes || 0,
+            totalFinalBytes: manifest.totalFinalBytes || 0,
+            relPath: tasks[0]?.relPath || '',
+            movedNames: manifest.movedNames || [],
+            notes
+          });
+
           await updateVideoNotification({ active: false, title: 'To Vault: готово', text: msg });
           await api.native.call('fs.delete', { path: jobDir, recursive: true });
         } else {
@@ -531,6 +578,7 @@ export async function init(api) {
       } else {
         removeBgBar();
       }
+      flushVideoSummaries();
     } catch (err) {
       console.warn('Video queue poll error:', err);
       schedulePoll(4000);
@@ -995,6 +1043,7 @@ export async function init(api) {
     const close = () => {
       overlay.remove();
       closeOverlayFn = null;
+      flushVideoSummaries();
     };
     closeOverlayFn = close;
     header.querySelector('#tv-close').onclick = close;
@@ -1242,7 +1291,7 @@ export async function init(api) {
     };
   }
 
-  function showSummaryModal({ moved, skippedUser, skippedDisk, avifCount, totalOrigBytes, totalFinalBytes, relPath, movedNames, notes }) {
+  function showSummaryModal({ moved, skippedUser, skippedDisk, avifCount, codecLabel = 'AVIF', totalOrigBytes, totalFinalBytes, relPath, movedNames, notes }) {
     closeSummaryFn?.();
     const backdrop = document.createElement('div');
     backdrop.className = 'modal-backdrop';
@@ -1252,7 +1301,7 @@ export async function init(api) {
     let savingsHtml = '';
     if (avifCount > 0 && totalOrigBytes > 0) {
       const pct = Math.round((1 - totalFinalBytes / totalOrigBytes) * 100);
-      savingsHtml = `<div>Сжато AVIF (${avifCount}): <b>${api.format.formatSize(totalOrigBytes)} → ${api.format.formatSize(totalFinalBytes)}</b> (${pct >= 0 ? '-' + pct : '+' + (-pct)}%)</div>`;
+      savingsHtml = `<div>Сжато ${esc(codecLabel)} (${avifCount}): <b>${api.format.formatSize(totalOrigBytes)} → ${api.format.formatSize(totalFinalBytes)}</b> (${pct >= 0 ? '-' + pct : '+' + (-pct)}%)</div>`;
     }
 
     const skippedHtml = [
@@ -1288,6 +1337,7 @@ export async function init(api) {
     const close = () => {
       backdrop.remove();
       closeSummaryFn = null;
+      flushVideoSummaries();
     };
     closeSummaryFn = close;
     card.querySelector('#tvs-close').onclick = close;
