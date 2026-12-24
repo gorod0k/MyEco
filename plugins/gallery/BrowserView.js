@@ -66,6 +66,8 @@ export class BrowserView {
     this.dragRaf = null;
     this.extSelectActive = false;
     this._lastRenderedPath = null;
+    this.navState = new Map();
+    this._filterActive = false;
 
     this.events.on('system:back', (ctx) => {
       if (!ctx.handled && this.closeInfoModal) {
@@ -94,8 +96,52 @@ export class BrowserView {
     this.enrichers.push(fn);
   }
 
-  openRootList() {
+  saveNavState(explicitKey = null) {
+    const st = this.store.get();
+    const key = explicitKey !== null ? explicitKey : (st.currentRoot ? st.currentPath : '__ROOT__');
+    if (!key) return;
+    this.navState.set(key, {
+      scrollY: window.scrollY || 0,
+      page: st.page || 1
+    });
+  }
+
+  captureScrollAnchor() {
+    if (!this.rootEl) return null;
+    const header = this.rootEl.querySelector('.app-header');
+    const minTop = header ? header.getBoundingClientRect().bottom : 0;
+    const items = this.rootEl.querySelectorAll('[data-item-path]');
+    for (const el of items) {
+      const r = el.getBoundingClientRect();
+      if (r.bottom > minTop + 4) {
+        return { path: el.dataset.itemPath, offset: r.top - minTop };
+      }
+    }
+    return null;
+  }
+
+  restoreScrollAnchor(anchor) {
+    if (!anchor || !this.rootEl) return false;
+    const header = this.rootEl.querySelector('.app-header');
+    const minTop = header ? header.getBoundingClientRect().bottom : 0;
+    const items = this.rootEl.querySelectorAll('[data-item-path]');
+    for (const el of items) {
+      if (el.dataset.itemPath === anchor.path) {
+        const r = el.getBoundingClientRect();
+        window.scrollBy(0, r.top - minTop - anchor.offset);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  openRootList(opts = {}) {
     this.extSelectActive = false;
+    this._filterActive = false;
+    if (!opts.restoreScroll) {
+      this.navState.delete('__ROOT__');
+    }
+    const saved = opts.restoreScroll ? this.navState.get('__ROOT__') : null;
     this.store.set({
       currentRoot: null,
       currentPath: '',
@@ -106,11 +152,16 @@ export class BrowserView {
       loading: false,
       error: null
     });
-    this.render({ resetScroll: true });
+    this.render({
+      resetScroll: !saved || !(saved.scrollY > 0),
+      scrollY: saved?.scrollY || 0
+    });
   }
 
   async openFavoriteDir(favPath) {
+    this.saveNavState('__ROOT__');
     const cleanFav = String(favPath || '').replace(/\/+$/, '');
+    this.navState.delete(cleanFav);
     const dirs = this.getAllowedDirs();
     const parentRoot = dirs
       .map((d) => String(d).replace(/\/+$/, ''))
@@ -126,7 +177,9 @@ export class BrowserView {
   }
 
   async openRoot(path) {
+    this.saveNavState('__ROOT__');
     const cleanPath = String(path || '').replace(/\/+$/, '');
+    this.navState.delete(cleanPath);
     const title = cleanPath.split('/').pop() || cleanPath;
     const rootObj = { path: cleanPath, title };
     this.store.set({
@@ -140,12 +193,14 @@ export class BrowserView {
 
   async loadDir(dirPath, opts = {}) {
     const st = this.store.get();
-    const isSameDir = !opts.reset && st.currentPath === dirPath && st.rawItems.length > 0;
-    const savedPage = isSameDir ? st.page : 1;
-    const savedScrollY = isSameDir ? window.scrollY : 0;
+    const isSameDir = !opts.reset && !opts.restoreScroll && st.currentPath === dirPath && st.rawItems.length > 0;
+    const savedNav = opts.restoreScroll ? this.navState.get(dirPath) : null;
+    const savedPage = isSameDir ? st.page : (savedNav?.page || 1);
+    const savedScrollY = isSameDir ? window.scrollY : (savedNav?.scrollY || 0);
 
     if (!isSameDir) {
       this.extSelectActive = false;
+      this._filterActive = false;
       this.store.set({ currentPath: dirPath, loading: true, error: null, page: 1, selection: new Set() });
       this.render({ resetScroll: true });
     } else {
@@ -161,7 +216,10 @@ export class BrowserView {
       }
 
       this.store.set({ rawItems: items, loading: false, page: savedPage });
-      this.recompute({ resetScroll: !isSameDir, scrollY: savedScrollY });
+      this.recompute({
+        resetScroll: !isSameDir && savedScrollY <= 0,
+        scrollY: savedScrollY
+      });
     } catch (err) {
       this.store.set({ rawItems: [], visibleItems: [], loading: false, error: err.message });
       this.render({ resetScroll: true });
@@ -177,6 +235,30 @@ export class BrowserView {
     const { naturalCompare, getExt } = this.format;
     let list = st.rawItems.filter((item) => this.filters.every((fn) => fn(item, st)));
 
+    let renderOpts = { ...opts };
+    let targetPage = st.page;
+    const isFiltered = st.rawItems.length > 0 && list.length < st.rawItems.length;
+
+    if (!opts.resetScroll && opts.scrollY == null) {
+      if (isFiltered && !this._filterActive) {
+        this._filterActive = true;
+        this.saveNavState();
+        targetPage = 1;
+        renderOpts = { resetScroll: true };
+      } else if (!isFiltered && this._filterActive) {
+        this._filterActive = false;
+        const saved = this.navState.get(st.currentPath);
+        if (saved) {
+          targetPage = saved.page || 1;
+          renderOpts = { resetScroll: !(saved.scrollY > 0), scrollY: saved.scrollY || 0 };
+        }
+      }
+    } else if (!isFiltered) {
+      this._filterActive = false;
+    } else {
+      this._filterActive = true;
+    }
+
     const dirSign = st.sortDir === 'asc' ? 1 : -1;
     list.sort((a, b) => {
       if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
@@ -189,19 +271,20 @@ export class BrowserView {
     });
 
     const totalPages = Math.max(1, Math.ceil(list.length / st.pageSize));
-    const page = Math.min(Math.max(1, st.page), totalPages);
+    const page = Math.min(Math.max(1, targetPage), totalPages);
     this.store.set({ visibleItems: list, page });
-    this.render(opts);
+    this.render(renderOpts);
   }
 
   cycleViewMode() {
+    const anchor = this.captureScrollAnchor();
     const st = this.store.get();
     let idx = VIEW_CYCLE.findIndex((v) =>
       v.mode === 'table' ? st.viewMode === 'table' : (st.viewMode === 'grid' && v.cols === st.gridCols)
     );
     const next = VIEW_CYCLE[(idx + 1) % VIEW_CYCLE.length];
     this.store.set({ viewMode: next.mode, gridCols: next.cols });
-    this.render();
+    this.render({ anchor });
   }
 
   getSortedOpenableFiles() {
@@ -212,19 +295,22 @@ export class BrowserView {
   navigateUp() {
     const st = this.store.get();
     if (!st.currentRoot) return false;
+    this.navState.delete(st.currentPath);
     if (st.currentPath === st.currentRoot.path) {
-      this.openRootList();
+      this.openRootList({ restoreScroll: true });
       return true;
     }
     const parent = st.currentPath.replace(/\/[^/]+$/, '') || st.currentRoot.path;
     const target = parent.length < st.currentRoot.path.length ? st.currentRoot.path : parent;
-    this.loadDir(target);
+    this.loadDir(target, { restoreScroll: true });
     return true;
   }
 
   openItem(item) {
     if (item.isDir) {
-      this.loadDir(item.path);
+      this.saveNavState();
+      this.navState.delete(item.path);
+      this.loadDir(item.path, { reset: true });
       return;
     }
     const handler = this.fileHandlers.get(this.format.getExt(item.name));
@@ -660,16 +746,27 @@ export class BrowserView {
     const st = this.store.get();
     const dirs = this.getAllowedDirs();
     const samePath = this._lastRenderedPath === st.currentPath;
-    const shouldResetScroll = Boolean(opts.resetScroll) || !samePath || st.loading;
-    const savedY = opts.scrollY != null ? opts.scrollY : (shouldResetScroll ? 0 : window.scrollY);
+    const hasExplicitScroll = opts.scrollY != null;
+    const shouldResetScroll = Boolean(opts.resetScroll) || st.loading || (!samePath && !hasExplicitScroll);
+    const savedY = hasExplicitScroll ? opts.scrollY : (shouldResetScroll ? 0 : window.scrollY);
     this._lastRenderedPath = st.currentPath;
+
+    const applyScroll = (y) => {
+      const maxY = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+      window.scrollTo(0, Math.min(y, maxY));
+    };
 
     this.rootEl.innerHTML = '';
     this.renderedFilePaths = [];
 
     if (!st.currentRoot) {
       this.renderRootListPage(dirs);
-      window.scrollTo(0, 0);
+      if (shouldResetScroll) {
+        window.scrollTo(0, 0);
+      } else if (savedY > 0) {
+        applyScroll(savedY);
+        requestAnimationFrame(() => applyScroll(savedY));
+      }
       return;
     }
 
@@ -697,7 +794,11 @@ export class BrowserView {
     const rootCrumb = document.createElement('span');
     rootCrumb.className = 'crumb' + (parts.length === 0 ? ' current' : '');
     rootCrumb.innerHTML = `${folderSvg(false, 13)}<span>${this.esc(st.currentRoot.title)}</span>`;
-    rootCrumb.onclick = () => this.loadDir(st.currentRoot.path, { reset: true });
+    rootCrumb.onclick = () => {
+      if (st.currentPath !== st.currentRoot.path) {
+        this.loadDir(st.currentRoot.path, { restoreScroll: true });
+      }
+    };
     bc.appendChild(rootCrumb);
 
     let acc = st.currentRoot.path;
@@ -712,7 +813,11 @@ export class BrowserView {
       const c = document.createElement('span');
       c.className = 'crumb' + (idx === parts.length - 1 ? ' current' : '');
       c.textContent = part;
-      c.onclick = () => this.loadDir(targetPath, { reset: true });
+      c.onclick = () => {
+        if (targetPath !== st.currentPath) {
+          this.loadDir(targetPath, { restoreScroll: true });
+        }
+      };
       bc.appendChild(c);
     });
 
@@ -826,11 +931,14 @@ export class BrowserView {
     this.rootEl.appendChild(this.bulkContainer);
     this.renderBulkBar();
 
-    if (shouldResetScroll) {
+    if (opts.anchor) {
+      this.restoreScrollAnchor(opts.anchor);
+      requestAnimationFrame(() => this.restoreScrollAnchor(opts.anchor));
+    } else if (shouldResetScroll) {
       window.scrollTo(0, 0);
     } else if (savedY > 0) {
-      window.scrollTo(0, savedY);
-      requestAnimationFrame(() => window.scrollTo(0, savedY));
+      applyScroll(savedY);
+      requestAnimationFrame(() => applyScroll(savedY));
     }
   }
 

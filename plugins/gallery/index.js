@@ -190,13 +190,19 @@ export async function init(api) {
     order: 30,
     mount: async (host) => {
       browser.rootEl = host;
-      if (api.store.get().currentPath) {
-        browser.render();
+      const curPath = api.store.get().currentPath;
+      if (curPath) {
+        const saved = browser.navState.get(curPath);
+        browser.render({
+          resetScroll: !saved || !(saved.scrollY > 0),
+          scrollY: saved?.scrollY || 0
+        });
       } else {
-        browser.openRootList();
+        browser.openRootList({ restoreScroll: true });
       }
     },
     unmount: () => {
+      browser.saveNavState();
       browser.rootEl = null;
     }
   });
