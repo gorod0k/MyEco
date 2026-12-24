@@ -48,7 +48,7 @@ function VAULT_SVG() {
 }
 
 function COMPRESS_SVG() {
-  return `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:block"><polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" y1="10" x2="21" y2="3"/><line x1="3" y1="21" x2="10" y2="14"/></svg>`;
+  return `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:block"><line x1="4" y1="12" x2="20" y2="12"/><polyline points="9 6 12 9 15 6"/><line x1="12" y1="3" x2="12" y2="9"/><polyline points="9 18 12 15 15 18"/><line x1="12" y1="21" x2="12" y2="15"/></svg>`;
 }
 
 function TRASH_SVG() {
@@ -975,14 +975,19 @@ export async function init(api) {
     if (mode === 'selection') {
       const rawMap = new Map(api.store.get().rawItems.map((i) => [i.path, i]));
       for (const p of paths) {
-        const st = rawMap.get(p) || await api.native.call('fs.stat', { path: p });
-        if (st.exists && !st.isDir) {
-          rawFiles.push({
-            name: p.split('/').pop() || p,
-            path: p,
-            size: Number(st.size) || 0,
-            mtime: Number(st.mtime) || Date.now()
-          });
+        const cached = rawMap.get(p);
+        if (cached) {
+          if (!cached.isDir) rawFiles.push(cached);
+        } else {
+          const st = await api.native.call('fs.stat', { path: p });
+          if (st.exists && !st.isDir) {
+            rawFiles.push({
+              name: p.split('/').pop() || p,
+              path: p,
+              size: Number(st.size) || 0,
+              mtime: Number(st.mtime) || Date.now()
+            });
+          }
         }
       }
     } else if (includeSubdirs) {
