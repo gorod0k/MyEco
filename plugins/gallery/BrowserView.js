@@ -1057,7 +1057,7 @@ export class BrowserView {
         img.className = 'tile-thumb';
         img.loading = 'lazy';
         img.decoding = 'async';
-        const thumbMax = (ext === 'heic' || ext === 'heif') ? 480 : 0;
+        const thumbMax = (ext === 'heic' || ext === 'heif' || ext === 'avif') ? (st.gridCols === 1 ? 960 : 480) : 0;
         img.src = window.Native.mediaUrl(item.path, thumbMax, `${item.size}_${item.mtime}`);
         img.alt = item.name;
         thumbWrap.appendChild(img);

@@ -2,6 +2,7 @@ package com.myeco.app
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.graphics.ColorSpace
 import android.graphics.ImageDecoder
 import android.os.Build
@@ -63,6 +64,25 @@ class AvifHelper(private val context: Context) {
                 decoder.setTargetColorSpace(ColorSpace.get(ColorSpace.Named.SRGB))
             }
 
+            if (bitmap.config != Bitmap.Config.ARGB_8888) {
+                val converted = bitmap.copy(Bitmap.Config.ARGB_8888, false)
+                    ?: throw IllegalStateException("Bitmap ARGB_8888 conversion failed")
+                bitmap.recycle()
+                bitmap = converted
+            }
+
+            val evenW = bitmap.width and 1.inv()
+            val evenH = bitmap.height and 1.inv()
+            if (evenW < 64 || evenH < 64) {
+                throw SkipAvifException("too_small", "Изображение меньше 64px", false)
+            }
+            if (evenW != bitmap.width || evenH != bitmap.height) {
+                val cropped = Bitmap.createBitmap(bitmap, 0, 0, evenW, evenH)
+                bitmap.recycle()
+                bitmap = cropped
+            }
+
+            val srcHasContent = hasVisibleContent(bitmap)
             val exifBytes = buildExifBytes(srcFile, bitmap.width, bitmap.height)
 
             destFile.parentFile?.let { if (!it.exists()) it.mkdirs() }
@@ -72,21 +92,28 @@ class AvifHelper(private val context: Context) {
 
             var encodedOk = false
             var lastErr: Throwable? = null
+            val gridCandidates = if (bitmap.width <= 1920 && bitmap.height <= 1920) {
+                booleanArrayOf(false, true)
+            } else {
+                booleanArrayOf(true)
+            }
             val encoderCandidates = intArrayOf(
                 EncoderPreference.HARDWARE_ENCODER_PREFERRED,
                 EncoderPreference.SOFTWARE_ENCODER_ONLY
             )
 
-            for (encType in encoderCandidates) {
-                try {
-                    encodeWithPreference(destFile.absolutePath, bitmap, quality.coerceIn(1, 100), exifBytes, encType)
-                    if (destFile.exists() && destFile.length() > 0L) {
-                        encodedOk = true
-                        break
+            outer@ for (useGrid in gridCandidates) {
+                for (encType in encoderCandidates) {
+                    try {
+                        encodeWithPreference(destFile.absolutePath, bitmap, quality.coerceIn(1, 100), exifBytes, encType, useGrid)
+                        if (destFile.exists() && destFile.length() > 0L) {
+                            encodedOk = true
+                            break@outer
+                        }
+                    } catch (t: Throwable) {
+                        lastErr = t
+                        try { if (destFile.exists()) destFile.delete() } catch (_: Throwable) {}
                     }
-                } catch (t: Throwable) {
-                    lastErr = t
-                    try { if (destFile.exists()) destFile.delete() } catch (_: Throwable) {}
                 }
             }
 
@@ -106,6 +133,14 @@ class AvifHelper(private val context: Context) {
                     .put("reason", "ratio")
                     .put("origSize", origSize)
                     .put("avifSize", avifSize)
+            }
+
+            if (!verifyEncodedAvif(destFile, srcHasContent)) {
+                throw SkipAvifException(
+                    "limit",
+                    "Проверка AVIF выявила повреждённый или пустой кадр",
+                    true
+                )
             }
 
             destFile.setLastModified(srcFile.lastModified())
@@ -144,12 +179,55 @@ class AvifHelper(private val context: Context) {
         }
     }
 
+    private fun hasVisibleContent(bmp: Bitmap): Boolean {
+        val w = bmp.width
+        val h = bmp.height
+        if (w <= 0 || h <= 0) return false
+        for (ix in 1..5) {
+            val x = (w * ix / 6).coerceIn(0, w - 1)
+            for (iy in 1..5) {
+                val y = (h * iy / 6).coerceIn(0, h - 1)
+                val p = bmp.getPixel(x, y)
+                if (Color.red(p) > 8 || Color.green(p) > 8 || Color.blue(p) > 8) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    private fun verifyEncodedAvif(avifFile: File, requireNonBlack: Boolean): Boolean {
+        var checkBmp: Bitmap? = null
+        return try {
+            val src = ImageDecoder.createSource(avifFile)
+            checkBmp = ImageDecoder.decodeBitmap(src) { decoder, info, _ ->
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                val w = info.size.width
+                val h = info.size.height
+                if (w <= 0 || h <= 0) throw IllegalStateException("Empty AVIF dimensions")
+                val ratio = 64f / maxOf(w, h).coerceAtLeast(1)
+                decoder.setTargetSize(
+                    (w * ratio).toInt().coerceAtLeast(1),
+                    (h * ratio).toInt().coerceAtLeast(1)
+                )
+            }
+            if (checkBmp.width <= 0 || checkBmp.height <= 0) return false
+            if (!requireNonBlack) return true
+            hasVisibleContent(checkBmp)
+        } catch (_: Throwable) {
+            false
+        } finally {
+            try { checkBmp?.recycle() } catch (_: Throwable) {}
+        }
+    }
+
     private fun encodeWithPreference(
         destPath: String,
         bitmap: Bitmap,
         quality: Int,
         exifBytes: ByteArray?,
-        encoderType: Int
+        encoderType: Int,
+        gridEnabled: Boolean
     ) {
         val pref = EncoderPreference.Builder()
             .setEncoderType(encoderType)
@@ -157,7 +235,7 @@ class AvifHelper(private val context: Context) {
             .build()
         val writer = AvifWriter.Builder(destPath, bitmap.width, bitmap.height, AvifWriter.INPUT_MODE_BITMAP)
             .setQuality(quality)
-            .setGridEnabled(true)
+            .setGridEnabled(gridEnabled)
             .setEncoderPreference(pref)
             .build()
         try {
@@ -323,29 +401,44 @@ class AvifHelper(private val context: Context) {
                 croppedBmp = null
             }
 
-            val exifBytes = buildExifBytes(srcFile, finalBmp!!.width, finalBmp.height)
+            if (finalBmp!!.config != Bitmap.Config.ARGB_8888) {
+                val converted = finalBmp.copy(Bitmap.Config.ARGB_8888, false)
+                    ?: throw IllegalStateException("Bitmap ARGB_8888 conversion failed")
+                finalBmp.recycle()
+                finalBmp = converted
+            }
+
+            val srcHasContent = hasVisibleContent(finalBmp!!)
+            val exifBytes = buildExifBytes(srcFile, finalBmp.width, finalBmp.height)
             tmpOut = File.createTempFile("myeco_edit_", ".avif", context.cacheDir)
             if (tmpOut.exists()) tmpOut.delete()
 
             var encodedOk = false
             var lastErr: Throwable? = null
+            val gridCandidates = if (finalBmp.width <= 1920 && finalBmp.height <= 1920) {
+                booleanArrayOf(false, true)
+            } else {
+                booleanArrayOf(true)
+            }
             val encoderCandidates = intArrayOf(
                 EncoderPreference.HARDWARE_ENCODER_PREFERRED,
                 EncoderPreference.SOFTWARE_ENCODER_ONLY
             )
-            for (encType in encoderCandidates) {
-                try {
-                    encodeWithPreference(tmpOut.absolutePath, finalBmp, quality.coerceIn(1, 100), exifBytes, encType)
-                    if (tmpOut.exists() && tmpOut.length() > 0L) {
-                        encodedOk = true
-                        break
+            outerEdit@ for (useGrid in gridCandidates) {
+                for (encType in encoderCandidates) {
+                    try {
+                        encodeWithPreference(tmpOut.absolutePath, finalBmp, quality.coerceIn(1, 100), exifBytes, encType, useGrid)
+                        if (tmpOut.exists() && tmpOut.length() > 0L) {
+                            encodedOk = true
+                            break@outerEdit
+                        }
+                    } catch (t: Throwable) {
+                        lastErr = t
+                        try { if (tmpOut.exists()) tmpOut.delete() } catch (_: Throwable) {}
                     }
-                } catch (t: Throwable) {
-                    lastErr = t
-                    try { if (tmpOut.exists()) tmpOut.delete() } catch (_: Throwable) {}
                 }
             }
-            if (!encodedOk) {
+            if (!encodedOk || !verifyEncodedAvif(tmpOut, srcHasContent)) {
                 throw IllegalStateException(lastErr?.message ?: "AvifWriter edit failed")
             }
 

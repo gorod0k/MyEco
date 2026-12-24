@@ -145,34 +145,39 @@ class VirtualServer(
 
     private fun streamFile(file: File, noCache: Boolean, maxSize: Int, forceDecode: Boolean): WebResourceResponse {
         val ext = file.name.substringAfterLast('.', "").lowercase(Locale.US)
-        val needNativeDecode = (ext == "heic" || ext == "heif" || (ext == "avif" && (maxSize > 0 || forceDecode)))
+        val needNativeDecode = (ext == "heic" || ext == "heif" || ext == "avif")
         if (needNativeDecode && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             try {
+                val effectiveMax = if (maxSize > 0) maxSize else 4096
                 val source = ImageDecoder.createSource(file)
                 val bmp = ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
                     decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-                    if (maxSize > 0) {
-                        val w = info.size.width
-                        val h = info.size.height
-                        if (w > maxSize || h > maxSize) {
-                            val ratio = maxSize.toFloat() / maxOf(w, h)
-                            decoder.setTargetSize(
-                                (w * ratio).toInt().coerceAtLeast(1),
-                                (h * ratio).toInt().coerceAtLeast(1)
-                            )
-                        }
+                    val w = info.size.width
+                    val h = info.size.height
+                    if (w > effectiveMax || h > effectiveMax) {
+                        val ratio = effectiveMax.toFloat() / maxOf(w, h)
+                        decoder.setTargetSize(
+                            (w * ratio).toInt().coerceAtLeast(1),
+                            (h * ratio).toInt().coerceAtLeast(1)
+                        )
                     }
                 }
+                val hasAlpha = bmp.hasAlpha()
                 val baos = ByteArrayOutputStream()
-                bmp.compress(Bitmap.CompressFormat.JPEG, 90, baos)
+                if (hasAlpha) {
+                    bmp.compress(Bitmap.CompressFormat.PNG, 100, baos)
+                } else {
+                    bmp.compress(Bitmap.CompressFormat.JPEG, 90, baos)
+                }
                 bmp.recycle()
                 val bytes = baos.toByteArray()
+                val outMime = if (hasAlpha) "image/png" else "image/jpeg"
                 val headers = mutableMapOf(
                     "Access-Control-Allow-Origin" to "*",
                     "Cache-Control" to "private, max-age=3600",
-                    "ETag" to "\"${file.length()}-${file.lastModified()}-$maxSize\""
+                    "ETag" to "\"${file.length()}-${file.lastModified()}-$effectiveMax\""
                 )
-                return WebResourceResponse("image/jpeg", null, 200, "OK", headers, ByteArrayInputStream(bytes))
+                return WebResourceResponse(outMime, null, 200, "OK", headers, ByteArrayInputStream(bytes))
             } catch (t: Throwable) {
                 logger("WARN", "HEIC decode failed for ${file.name}: ${t.message}")
             }
