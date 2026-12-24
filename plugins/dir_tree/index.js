@@ -182,6 +182,7 @@ export async function init(api) {
     let rootTree = null;
     let isFiltering = false;
     const expanded = new Set();
+    const filterOverrides = new Map();
 
     function filterTree(node, queryLower) {
       const targetStr = queryLower.includes('/') ? node.relPath : node.name;
@@ -193,9 +194,12 @@ export async function init(api) {
       }
       if (selfMatch || matchedChildren.length > 0) {
         return {
-          ...node,
+          name: node.name,
+          relPath: node.relPath,
+          path: node.path,
           children: matchedChildren,
-          forceOpen: matchedChildren.length > 0
+          allChildren: node.children,
+          isFilteredNode: true
         };
       }
       return null;
@@ -210,11 +214,17 @@ export async function init(api) {
       }
     }
 
-    function renderNodes(nodes, parentEl) {
+    function renderNodes(nodes, parentEl, isFilterActive) {
       const selectedPath = pathInput.value.trim().replace(/^\/+|\/+$/g, '');
       nodes.forEach((displayNode) => {
-        const hasChildren = displayNode.children && displayNode.children.length > 0;
-        const isOpen = Boolean(displayNode.forceOpen) || expanded.has(displayNode.relPath);
+        const allChildren = displayNode.allChildren || displayNode.children || [];
+        const matchedChildren = displayNode.isFilteredNode ? (displayNode.children || []) : [];
+        const hasChildren = allChildren.length > 0;
+        const isOpen = isFilterActive
+          ? (filterOverrides.has(displayNode.relPath)
+              ? filterOverrides.get(displayNode.relPath)
+              : matchedChildren.length > 0)
+          : expanded.has(displayNode.relPath);
 
         const nodeEl = document.createElement('div');
         nodeEl.className = 'dt-node';
@@ -228,9 +238,12 @@ export async function init(api) {
         if (hasChildren) {
           toggle.onclick = (e) => {
             e.stopPropagation();
-            isFiltering = false;
-            if (expanded.has(displayNode.relPath)) expanded.delete(displayNode.relPath);
-            else expanded.add(displayNode.relPath);
+            if (isFilterActive) {
+              filterOverrides.set(displayNode.relPath, !isOpen);
+            } else {
+              if (expanded.has(displayNode.relPath)) expanded.delete(displayNode.relPath);
+              else expanded.add(displayNode.relPath);
+            }
             renderTree();
           };
         }
@@ -238,22 +251,26 @@ export async function init(api) {
         const label = document.createElement('span');
         label.className = 'dt-label';
         label.textContent = displayNode.name;
-
-        row.append(toggle, label);
-        row.onclick = () => {
+        label.onclick = (e) => {
+          e.stopPropagation();
           isFiltering = false;
+          filterOverrides.clear();
           expandAncestors(displayNode.relPath);
           pathInput.value = displayNode.relPath;
           onPathChange?.(displayNode.relPath);
           renderTree();
         };
 
+        row.append(toggle, label);
         nodeEl.appendChild(row);
 
         if (hasChildren && isOpen) {
           const childrenEl = document.createElement('div');
           childrenEl.className = 'dt-children';
-          renderNodes(displayNode.children, childrenEl);
+          const nextNodes = isFilterActive
+            ? (matchedChildren.length > 0 ? matchedChildren : allChildren)
+            : allChildren;
+          renderNodes(nextNodes, childrenEl, isFilterActive);
           nodeEl.appendChild(childrenEl);
         }
 
@@ -265,11 +282,12 @@ export async function init(api) {
       treeBox.innerHTML = '';
       if (!rootTree) return;
       const raw = pathInput.value.trim();
-      const queryLower = isFiltering && raw.length > 2 ? raw.toLowerCase() : '';
+      const isFilterActive = isFiltering && raw.length > 2;
+      const queryLower = isFilterActive ? raw.toLowerCase() : '';
       const nodesToRender = queryLower
         ? rootTree.children.map((ch) => filterTree(ch, queryLower)).filter(Boolean)
         : rootTree.children;
-      renderNodes(nodesToRender, treeBox);
+      renderNodes(nodesToRender, treeBox, isFilterActive);
       if (treeBox.childNodes.length === 0) {
         treeBox.innerHTML = '<div style="color:var(--muted);font-size:12px;padding:6px">Совпадений нет (будет создана новая папка при подтверждении)</div>';
       }
@@ -278,6 +296,7 @@ export async function init(api) {
     pathInput.addEventListener('input', () => {
       const clean = pathInput.value.trim().replace(/^\/+|\/+$/g, '');
       isFiltering = clean.length > 2;
+      filterOverrides.clear();
       onPathChange?.(clean);
       renderTree();
     });
@@ -285,6 +304,7 @@ export async function init(api) {
     clearBtn.onclick = () => {
       pathInput.value = '';
       isFiltering = false;
+      filterOverrides.clear();
       onPathChange?.('');
       renderTree();
       pathInput.focus();
@@ -314,6 +334,7 @@ export async function init(api) {
       getPath: () => pathInput.value.trim().replace(/^\/+|\/+$/g, ''),
       setPath: (p) => {
         isFiltering = false;
+        filterOverrides.clear();
         pathInput.value = p;
         onPathChange?.(p);
         renderTree();

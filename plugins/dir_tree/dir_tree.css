@@ -22,14 +22,9 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 5px 6px;
+  padding: 4px 6px;
   border-radius: 6px;
-  cursor: pointer;
   font-size: 13px;
-}
-
-.dt-row:active {
-  background: var(--surface-2);
 }
 
 .dt-row.selected {
@@ -39,8 +34,8 @@
 }
 
 .dt-toggle {
-  width: 20px;
-  height: 20px;
+  width: 22px;
+  height: 22px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -50,18 +45,31 @@
   font-size: 12px;
   flex-shrink: 0;
   background: var(--surface);
+  cursor: pointer;
+}
+
+.dt-toggle:not(.leaf):active {
+  background: var(--surface-2);
 }
 
 .dt-toggle.leaf {
   opacity: 0.25;
   border-color: transparent;
   background: transparent;
+  cursor: default;
 }
 
 .dt-label {
-  flex: 1;
+  flex: 0 1 auto;
   min-width: 0;
   word-break: break-word;
+  cursor: pointer;
+  padding: 2px 4px;
+  border-radius: 4px;
+}
+
+.dt-label:active {
+  background: var(--surface-2);
 }
 
 .dt-children {
