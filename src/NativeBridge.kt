@@ -3,6 +3,7 @@ package com.myeco.app
 import android.app.Activity
 import android.content.Intent
 import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.webkit.JavascriptInterface
 import android.webkit.MimeTypeMap
@@ -182,6 +183,7 @@ class NativeBridge(
             "db.listOpen" -> JSONObject().put("databases", dbManager.listOpen())
 
             "media.getExif" -> getExif(params.getString("path"))
+            "media.getVideoMeta" -> getVideoMeta(params.getString("path"))
             "media.getAv1Encoders" -> avifHelper.inspectAv1Encoders()
             "media.editImage" -> avifHelper.editImage(
                 srcPath = params.getString("srcPath"),
@@ -217,6 +219,11 @@ class NativeBridge(
             "http.download" -> httpHelper.download(params)
 
             "intent.isInstalled" -> JSONObject().put("installed", intentHelper.isInstalled(params.getString("packageName")))
+            "intent.hasPermission" -> JSONObject().put("granted", intentHelper.hasPermission(params.getString("permission")))
+            "intent.requestPermission" -> intentHelper.requestPermission(
+                params.getString("permission"),
+                params.optInt("requestCode", 1003)
+            )
 
             "webview.open" -> {
                 val targetId = params.getString("id")
@@ -304,6 +311,76 @@ class NativeBridge(
 
             else -> throw IllegalArgumentException("Unknown native method: $method")
         }
+    }
+
+    private fun getVideoMeta(path: String): JSONObject {
+        val file = File(path)
+        require(file.exists() && file.isFile) { "File not found: $path" }
+
+        val mmr = MediaMetadataRetriever()
+        return try {
+            mmr.setDataSource(file.absolutePath)
+            val rawDate = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DATE) ?: ""
+            val rawLoc = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_LOCATION) ?: ""
+            val w = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+            val h = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+            val dur = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            val mime = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_MIMETYPE) ?: ""
+
+            val obj = JSONObject()
+                .put("width", w)
+                .put("height", h)
+                .put("durationMs", dur)
+                .put("mime", mime)
+                .put("size", file.length())
+                .put("mtime", file.lastModified())
+                .put("dateTime", parseVideoDate(rawDate))
+
+            parseIso6709Location(rawLoc)?.let { (lat, lon) ->
+                obj.put("gpsLat", lat).put("gpsLon", lon)
+            }
+            obj
+        } finally {
+            try { mmr.release() } catch (_: Throwable) {}
+        }
+    }
+
+    private fun parseVideoDate(raw: String): String {
+        val s = raw.trim()
+        if (s.isEmpty()) return ""
+        val formats = listOf(
+            "yyyyMMdd'T'HHmmss.SSS'Z'" to true,
+            "yyyyMMdd'T'HHmmss'Z'" to true,
+            "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'" to true,
+            "yyyy-MM-dd'T'HH:mm:ss'Z'" to true,
+            "yyyyMMdd'T'HHmmss" to false,
+            "yyyy-MM-dd'T'HH:mm:ss" to false,
+            "yyyy-MM-dd HH:mm:ss" to false,
+            "yyyyMMdd HHmmss" to false
+        )
+        for ((pattern, isUtc) in formats) {
+            try {
+                val parser = java.text.SimpleDateFormat(pattern, Locale.US).apply {
+                    isLenient = false
+                    if (isUtc) timeZone = java.util.TimeZone.getTimeZone("UTC")
+                }
+                val dt = parser.parse(s) ?: continue
+                val cal = java.util.Calendar.getInstance().apply { time = dt }
+                if (cal.get(java.util.Calendar.YEAR) < 1990) return ""
+                val outFmt = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
+                return outFmt.format(dt)
+            } catch (_: Exception) {}
+        }
+        return ""
+    }
+
+    private fun parseIso6709Location(raw: String): Pair<Double, Double>? {
+        val m = Regex("""^\s*([+-]\d+(?:\.\d+)?)([+-]\d+(?:\.\d+)?)""").find(raw) ?: return null
+        val lat = m.groupValues[1].toDoubleOrNull() ?: return null
+        val lon = m.groupValues[2].toDoubleOrNull() ?: return null
+        if (lat == 0.0 && lon == 0.0) return null
+        if (lat !in -90.0..90.0 || lon !in -180.0..180.0) return null
+        return lat to lon
     }
 
     private fun getExif(path: String): JSONObject {

@@ -3,14 +3,32 @@ export const order = 8;
 const IMAGE_EXTS = new Set(['jpg', 'jpeg', 'png', 'webp', 'gif', 'svg', 'avif', 'bmp', 'heic', 'heif']);
 const EXIF_EXTS = new Set(['jpg', 'jpeg', 'heic', 'heif', 'webp', 'png']);
 const AVIF_CONVERT_EXTS = new Set(['jpg', 'jpeg', 'heic', 'heif', 'bmp', 'png', 'webp']);
+const VIDEO_EXTS = new Set(['mp4', 'mov', 'mkv', 'm4v', 'avi', '3gp', 'webm', 'mts', 'm2ts', 'ts', 'flv', 'wmv']);
 const DB_ALIAS = 'archivarius';
+
+const VIDEO_JOBS_DIR = '/sdcard/MyEco/tmp/video_jobs';
+const TERMUX_PKG = 'com.termux';
+const TERMUX_SERVICE = 'com.termux.app.RunCommandService';
+const TERMUX_BASH = '/data/data/com.termux/files/usr/bin/bash';
+const TERMUX_HOME = '/data/data/com.termux/files/home';
+const TERMUX_WORKER_SCRIPT = `${TERMUX_HOME}/.myeco/vault_video_worker.sh`;
+const TERMUX_PERM = 'com.termux.permission.RUN_COMMAND';
+const VIDEO_NOTIFY_ID = 48102;
+
+const VIDEO_PRESETS = {
+  normal: { label: 'Обычный (preset 8, CRF 30)', preset: 8, crf: 30, lp: 4 },
+  quality: { label: 'Лучше качество (preset 7, CRF 27)', preset: 7, crf: 27, lp: 4 }
+};
 
 const DEFAULTS = {
   vaultDir: '/sdcard/ARHIVARIUS/DATA',
   dbPath: '/sdcard/MyEco/data/archivarius.db',
   vaultTrashDir: '/sdcard/MyEco/vault_trash',
   compressAvif: true,
-  avifQuality: 75
+  avifQuality: 75,
+  compressVideo: true,
+  videoPreset: 'normal',
+  videoAudioCodec: 'libopus'
 };
 
 function ensureCss() {
@@ -52,7 +70,7 @@ function formatSqlDate(ms) {
 
 function parseExifDateStr(str) {
   if (!str) return null;
-  const m = String(str).match(/^(\d{4}):(\d{2}):(\d{2})\s+(\d{2}):(\d{2}):(\d{2})/);
+  const m = String(str).match(/^(\d{4})[:\-](\d{2})[:\-](\d{2})[T\s]+(\d{2}):(\d{2}):(\d{2})/);
   if (!m) return null;
   return `${m[1]}-${m[2]}-${m[3]} ${m[4]}:${m[5]}:${m[6]}`;
 }
@@ -89,6 +107,10 @@ function pluralFiles(n) {
   return 'файлов';
 }
 
+function sanitizeTsvField(v) {
+  return String(v ?? '').replace(/[\t\r\n]/g, ' ');
+}
+
 export async function init(api) {
   if (!api.browser) return;
   ensureCss();
@@ -96,11 +118,18 @@ export async function init(api) {
   let cfg = await api.settings.loadPluginConfig('to_vault', DEFAULTS);
   cfg.avifQuality = Math.min(100, Math.max(1, Number(cfg.avifQuality) || 75));
   cfg.compressAvif = cfg.compressAvif !== false;
+  cfg.compressVideo = cfg.compressVideo !== false;
+  cfg.videoPreset = VIDEO_PRESETS[cfg.videoPreset] ? cfg.videoPreset : 'normal';
+  cfg.videoAudioCodec = cfg.videoAudioCodec === 'aac' ? 'aac' : 'libopus';
   cfg.vaultTrashDir = (cfg.vaultTrashDir || DEFAULTS.vaultTrashDir).replace(/\/+$/, '');
 
   let closeOverlayFn = null;
   let closeSummaryFn = null;
   let cancelLoadFn = null;
+
+  let pollTimer = null;
+  let pollingBusy = false;
+  let bgBarEl = null;
 
   function isInsideVault(p) {
     if (!p || !cfg.vaultDir) return false;
@@ -141,6 +170,22 @@ export async function init(api) {
       }
       idx++;
     }
+  }
+
+  async function insertArchiveRow(tableCols, { finalName, relPath, finalSize, createdStr, changedStr, addedStr, tagsStr }) {
+    const dbRelPath = relPath ? `${relPath}/` : '';
+    const cols = ['name', 'path', 'size', 'created', 'changed', 'added', 'tags'];
+    const vals = [finalName, dbRelPath, finalSize, createdStr, changedStr, addedStr, tagsStr];
+
+    if (tableCols.has('old_file_name')) { cols.push('old_file_name'); vals.push(''); }
+    if (tableCols.has('title')) { cols.push('title'); vals.push(''); }
+    if (tableCols.has('upd_at')) { cols.push('upd_at'); vals.push(addedStr); }
+
+    await api.native.call('db.execute', {
+      alias: DB_ALIAS,
+      sql: `INSERT INTO archivarius (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`,
+      params: vals
+    });
   }
 
   async function moveToVaultTrash(paths) {
@@ -227,6 +272,313 @@ export async function init(api) {
     return { movedCount: movedPaths.length, movedPaths };
   }
 
+  function removeBgBar() {
+    bgBarEl?.remove();
+    bgBarEl = null;
+  }
+
+  function renderBgBar({ title, sub, activeJobDir, isCanceling }) {
+    if (!bgBarEl) {
+      bgBarEl = document.createElement('div');
+      bgBarEl.className = 'tv-bg-bar';
+      document.body.appendChild(bgBarEl);
+    }
+    bgBarEl.innerHTML = `
+      <div class="tv-bg-info">
+        <div class="tv-bg-title">${esc(title)}</div>
+        <div class="tv-bg-sub">${esc(sub)}</div>
+      </div>
+      <button class="btn sm danger" id="tv-bg-cancel">${isCanceling ? 'Остановка...' : 'Отмена'}</button>
+    `;
+    const cancelBtn = bgBarEl.querySelector('#tv-bg-cancel');
+    cancelBtn.onclick = async () => {
+      if (!activeJobDir) return;
+      const flagPath = `${activeJobDir}/cancel.flag`;
+      const ex = await api.native.call('fs.exists', { path: flagPath });
+      if (ex.exists) {
+        const force = await api.ui.confirm({
+          title: 'Задача не отвечает',
+          text: 'Отмена уже запрошена. Убрать зависшую задачу из очереди? (Уже готовые файлы сохранятся в Vault.)',
+          okText: 'Убрать',
+          danger: true
+        });
+        if (force) {
+          await api.native.call('fs.writeText', {
+            path: `${activeJobDir}/job_finished.json`,
+            text: JSON.stringify({ canceled: true, forced: true })
+          });
+          await processVideoJobs();
+        }
+        return;
+      }
+      cancelBtn.disabled = true;
+      cancelBtn.textContent = 'Остановка...';
+      await api.native.call('fs.writeText', { path: flagPath, text: String(Date.now()) });
+      api.native.call('system.toast', { text: 'Останавливаю кодирование текущего видео...' });
+    };
+  }
+
+  async function updateVideoNotification({ active, title, text }) {
+    try {
+      const perm = await api.native.call('notify.hasPermission');
+      if (!perm.granted) return;
+      await api.native.call('notify.show', {
+        id: VIDEO_NOTIFY_ID,
+        title,
+        text,
+        ongoing: Boolean(active),
+        autoCancel: !active
+      });
+    } catch (_) {}
+  }
+
+  async function processVideoJobs() {
+    if (pollingBusy) return;
+    pollingBusy = true;
+
+    try {
+      const dirEx = await api.native.call('fs.exists', { path: VIDEO_JOBS_DIR });
+      if (!dirEx.exists) {
+        removeBgBar();
+        return;
+      }
+
+      const rootList = await api.native.call('fs.listDir', { path: VIDEO_JOBS_DIR });
+      const jobDirs = (rootList.items || [])
+        .filter((i) => i.isDir && !i.name.startsWith('.'))
+        .sort((a, b) => a.name.localeCompare(b.name));
+
+      if (jobDirs.length === 0) {
+        removeBgBar();
+        return;
+      }
+
+      let tableCols = null;
+      let totalRemainingTasks = 0;
+      let activeDisplay = null;
+      let touchedDirs = new Set();
+
+      for (const jd of jobDirs) {
+        const jobDir = jd.path;
+        const manifestPath = `${jobDir}/manifest.json`;
+        const manEx = await api.native.call('fs.exists', { path: manifestPath });
+        if (!manEx.exists) continue;
+
+        let manifest;
+        try {
+          const mRes = await api.native.call('fs.readText', { path: manifestPath });
+          manifest = JSON.parse(mRes.text);
+        } catch (_) {
+          continue;
+        }
+
+        const tasks = manifest.tasks || [];
+        const listRes = await api.native.call('fs.listDir', { path: jobDir });
+        const fileNames = new Set((listRes.items || []).map((f) => f.name));
+
+        const doneFiles = (listRes.items || [])
+          .filter((f) => !f.isDir && /^done_\d+\.json$/.test(f.name))
+          .sort((a, b) => a.name.localeCompare(b.name));
+
+        for (const df of doneFiles) {
+          let res;
+          try {
+            const txt = await api.native.call('fs.readText', { path: df.path });
+            res = JSON.parse(txt.text);
+          } catch (_) {
+            continue;
+          }
+
+          const task = tasks[res.idx];
+          if (!task) {
+            await api.native.call('fs.delete', { path: df.path, recursive: false });
+            continue;
+          }
+
+          if (!tableCols) tableCols = await openDb();
+          const addedStr = formatSqlDate(Date.now());
+          let finalName = '';
+          let finalPath = '';
+          let finalSize = task.origSize;
+          let extraTag = '';
+          let skippedDisk = false;
+          let movedOk = false;
+
+          if (res.status === 'converted' && res.outPath) {
+            const outSt = await api.native.call('fs.stat', { path: res.outPath });
+            if (outSt.exists && outSt.size > 0) {
+              const unique = await resolveUniqueDest(task.targetDir, task.stem, 'mp4', null);
+              await api.native.call('fs.move', { from: res.outPath, to: unique.destPath, overwrite: false });
+              finalName = unique.fileName;
+              finalPath = unique.destPath;
+              finalSize = outSt.size;
+              movedOk = true;
+            }
+          }
+
+          if (!movedOk) {
+            const srcSt = await api.native.call('fs.stat', { path: task.srcPath });
+            if (srcSt.exists) {
+              const unique = await resolveUniqueDest(task.targetDir, task.stem, task.ext, task.origSize);
+              if (unique.skippedDisk) {
+                skippedDisk = true;
+              } else {
+                await api.native.call('fs.move', { from: task.srcPath, to: unique.destPath, overwrite: false });
+                finalName = unique.fileName;
+                finalPath = unique.destPath;
+                finalSize = srcSt.size;
+                movedOk = true;
+              }
+            }
+            if (res.status === 'error') extraTag = 'av1_err';
+          }
+
+          if (movedOk && !skippedDisk) {
+            let tagsStr = prepareTags(`${task.commonTags} ${task.folderTags} ${task.indivTags} ${extraTag}`);
+            if (task.gpsTag) {
+              tagsStr = tagsStr ? `${tagsStr} ${task.gpsTag}` : task.gpsTag;
+            }
+            await insertArchiveRow(tableCols, {
+              finalName,
+              relPath: task.relPath,
+              finalSize,
+              createdStr: task.createdStr,
+              changedStr: task.changedStr,
+              addedStr,
+              tagsStr
+            });
+
+            if (res.status === 'converted') {
+              try {
+                await api.native.call('fs.delete', { path: task.srcPath, recursive: false });
+              } catch (_) {}
+            }
+
+            await api.native.call('fs.mediaScan', { paths: [finalPath, task.srcPath] });
+            const srcDir = task.srcPath.slice(0, task.srcPath.lastIndexOf('/'));
+            touchedDirs.add(srcDir);
+            touchedDirs.add(task.targetDir);
+            manifest.processedCount = (manifest.processedCount || 0) + 1;
+            if (res.status === 'converted') {
+              manifest.convertedCount = (manifest.convertedCount || 0) + 1;
+              manifest.savedBytes = (manifest.savedBytes || 0) + Math.max(0, task.origSize - finalSize);
+            }
+          }
+
+          manifest.finishedIndices = Array.from(new Set([...(manifest.finishedIndices || []), res.idx]));
+          await api.native.call('fs.writeText', {
+            path: manifestPath,
+            text: JSON.stringify(manifest)
+          });
+          await api.native.call('fs.delete', { path: df.path, recursive: false });
+        }
+
+        const isJobFinished = fileNames.has('job_finished.json');
+        if (isJobFinished) {
+          let finInfo = {};
+          try {
+            const finTxt = await api.native.call('fs.readText', { path: `${jobDir}/job_finished.json` });
+            finInfo = JSON.parse(finTxt.text);
+          } catch (_) {}
+
+          const doneTotal = manifest.processedCount || 0;
+          const convTotal = manifest.convertedCount || 0;
+          const savedStr = manifest.savedBytes > 0 ? `, экономия ${api.format.formatSize(manifest.savedBytes)}` : '';
+          const msg = finInfo.canceled
+            ? `Отменено: в Vault перенесено ${doneTotal} из ${tasks.length}`
+            : `Видео в Vault готовы: ${doneTotal} (AV1: ${convTotal}${savedStr})`;
+
+          api.native.call('system.toast', { text: msg });
+          await updateVideoNotification({ active: false, title: 'To Vault: готово', text: msg });
+          await api.native.call('fs.delete', { path: jobDir, recursive: true });
+        } else {
+          const left = tasks.length - (manifest.finishedIndices?.length || 0);
+          totalRemainingTasks += Math.max(1, left);
+
+          if (!activeDisplay) {
+            let statusObj = null;
+            if (fileNames.has('status.json')) {
+              try {
+                const stTxt = await api.native.call('fs.readText', { path: `${jobDir}/status.json` });
+                statusObj = JSON.parse(stTxt.text);
+              } catch (_) {}
+            }
+            const curIdx = statusObj?.index ? statusObj.index : ((manifest.finishedIndices?.length || 0) + 1);
+            const curName = statusObj?.name || tasks[0]?.origName || 'видео';
+            activeDisplay = {
+              jobDir,
+              curIdx,
+              total: tasks.length,
+              curName,
+              isCanceling: fileNames.has('cancel.flag')
+            };
+          }
+        }
+      }
+
+      if (touchedDirs.size > 0) {
+        const st = api.store.get();
+        if (st.currentPath && touchedDirs.has(st.currentPath) && (!st.selectedPaths || st.selectedPaths.length === 0)) {
+          await api.browser.loadDir(st.currentPath);
+        }
+      }
+
+      if (activeDisplay) {
+        const title = `Видео в Vault (${activeDisplay.curIdx}/${activeDisplay.total}${totalRemainingTasks > activeDisplay.total ? ` · очередь ${totalRemainingTasks}` : ''})`;
+        const sub = `${activeDisplay.curName} · кодирование AV1 в Termux`;
+        renderBgBar({ title, sub, activeJobDir: activeDisplay.jobDir, isCanceling: activeDisplay.isCanceling });
+        schedulePoll();
+      } else {
+        removeBgBar();
+      }
+    } catch (err) {
+      console.warn('Video queue poll error:', err);
+      schedulePoll(4000);
+    } finally {
+      pollingBusy = false;
+    }
+  }
+
+  function schedulePoll(ms = 2000) {
+    if (pollTimer) clearTimeout(pollTimer);
+    pollTimer = setTimeout(() => {
+      pollTimer = null;
+      processVideoJobs();
+    }, ms);
+  }
+
+  async function ensureTermuxReady() {
+    const inst = await api.native.call('intent.isInstalled', { packageName: TERMUX_PKG });
+    if (!inst.installed) {
+      throw new Error('Termux не установлен');
+    }
+    const perm = await api.native.call('intent.hasPermission', { permission: TERMUX_PERM });
+    if (!perm.granted) {
+      await api.native.call('intent.requestPermission', { permission: TERMUX_PERM, requestCode: 1003 });
+      throw new Error('Выдайте разрешение на запуск команд Termux и повторите перенос');
+    }
+  }
+
+  async function triggerTermuxWorker() {
+    await api.native.call('intent.start', {
+      mode: 'foregroundService',
+      action: 'com.termux.RUN_COMMAND',
+      packageName: TERMUX_PKG,
+      component: {
+        packageName: TERMUX_PKG,
+        className: TERMUX_SERVICE
+      },
+      extras: {
+        'com.termux.RUN_COMMAND_PATH': TERMUX_BASH,
+        'com.termux.RUN_COMMAND_WORKDIR': TERMUX_HOME,
+        'com.termux.RUN_COMMAND_BACKGROUND': true
+      },
+      stringArrayExtras: {
+        'com.termux.RUN_COMMAND_ARGUMENTS': [TERMUX_WORKER_SCRIPT]
+      }
+    });
+  }
+
   api.vault = {
     getConfig: () => ({ ...cfg }),
     isInsideVault,
@@ -253,6 +605,16 @@ export async function init(api) {
         <input class="input" id="tv-trash-dir" value="${esc(cfg.vaultTrashDir)}">
         <div class="field-label">Качество сжатия AVIF (1–100, по умолч. 75)</div>
         <input class="input" id="tv-avif-q" type="number" min="1" max="100" value="${Number(cfg.avifQuality) || 75}">
+        <div class="field-label">Пресет сжатия видео AV1 (Termux SVT-AV1)</div>
+        <select class="input" id="tv-vid-preset">
+          <option value="normal" ${cfg.videoPreset === 'normal' ? 'selected' : ''}>${esc(VIDEO_PRESETS.normal.label)}</option>
+          <option value="quality" ${cfg.videoPreset === 'quality' ? 'selected' : ''}>${esc(VIDEO_PRESETS.quality.label)}</option>
+        </select>
+        <div class="field-label">Аудио при несовместимом с MP4 кодеке (остальные копируются)</div>
+        <select class="input" id="tv-vid-audio">
+          <option value="libopus" ${cfg.videoAudioCodec === 'libopus' ? 'selected' : ''}>Opus 96 kbps (libopus)</option>
+          <option value="aac" ${cfg.videoAudioCodec === 'aac' ? 'selected' : ''}>AAC 128 kbps (макс. совместимость)</option>
+        </select>
         <button class="btn primary btn-save-center" id="tv-save-cfg">Сохранить настройки To Vault</button>
       `;
       el.querySelector('#tv-save-cfg').onclick = async () => {
@@ -262,7 +624,9 @@ export async function init(api) {
           vaultDir: el.querySelector('#tv-vault-dir').value.trim().replace(/\/+$/, ''),
           dbPath: el.querySelector('#tv-db-path').value.trim(),
           vaultTrashDir: el.querySelector('#tv-trash-dir').value.trim().replace(/\/+$/, ''),
-          avifQuality: q
+          avifQuality: q,
+          videoPreset: el.querySelector('#tv-vid-preset').value,
+          videoAudioCodec: el.querySelector('#tv-vid-audio').value
         };
         await api.settings.savePluginConfig('to_vault', next);
         cfg = next;
@@ -353,6 +717,8 @@ export async function init(api) {
         let exifInfo = null;
         if (EXIF_EXTS.has(ext)) {
           try { exifInfo = await api.native.call('media.getExif', { path: p }); } catch (_) {}
+        } else if (VIDEO_EXTS.has(ext)) {
+          try { exifInfo = await api.native.call('media.getVideoMeta', { path: p }); } catch (_) {}
         }
 
         const createdStr =
@@ -388,6 +754,7 @@ export async function init(api) {
           ext,
           editStem: normStem,
           size: st.size,
+          mtimeMs: st.mtime || Date.now(),
           createdStr,
           changedStr,
           gpsTag,
@@ -536,10 +903,25 @@ export async function init(api) {
       updateExtBadges();
     };
     const avifLbl = document.createElement('span');
-    avifLbl.textContent = `Сжимать в AVIF (качество ${cfg.avifQuality})`;
+    avifLbl.textContent = `Сжимать фото в AVIF (качество ${cfg.avifQuality})`;
     avifToggleRow.append(avifCb, avifLbl);
 
-    tagsBlock.append(commonTagsInput, autoTagsHint, avifToggleRow);
+    const videoToggleRow = document.createElement('label');
+    videoToggleRow.style.cssText = 'display:flex;align-items:center;gap:8px;font-size:13px;margin-top:2px;cursor:pointer';
+    const videoCb = document.createElement('input');
+    videoCb.type = 'checkbox';
+    videoCb.checked = Boolean(cfg.compressVideo);
+    videoCb.onchange = async () => {
+      cfg = { ...cfg, compressVideo: videoCb.checked };
+      await api.settings.savePluginConfig('to_vault', cfg);
+      updateExtBadges();
+    };
+    const presetInfo = VIDEO_PRESETS[cfg.videoPreset] || VIDEO_PRESETS.normal;
+    const videoLbl = document.createElement('span');
+    videoLbl.textContent = `Сжимать видео в AV1 в фоне (${presetInfo.label})`;
+    videoToggleRow.append(videoCb, videoLbl);
+
+    tagsBlock.append(commonTagsInput, autoTagsHint, avifToggleRow, videoToggleRow);
     body.appendChild(tagsBlock);
 
     const filesBlock = document.createElement('div');
@@ -549,9 +931,12 @@ export async function init(api) {
     const extBadges = [];
     function updateExtBadges() {
       const useAvif = avifCb.checked;
+      const useVideoAv1 = videoCb.checked;
       extBadges.forEach(({ entry, badge }) => {
         if (!badge) return;
-        const targetExt = useAvif && AVIF_CONVERT_EXTS.has(entry.ext) ? 'avif' : entry.ext;
+        let targetExt = entry.ext;
+        if (useAvif && AVIF_CONVERT_EXTS.has(entry.ext)) targetExt = 'avif';
+        else if (useVideoAv1 && VIDEO_EXTS.has(entry.ext)) targetExt = 'mp4';
         badge.textContent = `.${targetExt}`;
       });
     }
@@ -634,6 +1019,7 @@ export async function init(api) {
 
       submitBtn.disabled = true;
       const useAvif = avifCb.checked;
+      const useVideoAv1 = videoCb.checked;
 
       try {
         const stats = await executeTransfer({
@@ -642,13 +1028,18 @@ export async function init(api) {
           relPath,
           commonTags: commonTagsInput.value,
           tableCols,
-          useAvif
+          useAvif,
+          useVideoAv1
         });
         close();
-        showSummaryModal(stats);
+        if (stats.immediateCount > 0) {
+          showSummaryModal(stats);
+        } else if (stats.queuedVideos > 0) {
+          api.native.call('system.toast', { text: `Видео отправлено в фоновую очередь: ${stats.queuedVideos}` });
+        }
         api.browser.clearSelection();
         const curPath = api.store.get().currentPath;
-        if (curPath) await api.browser.loadDir(curPath);
+        if (curPath && stats.immediateCount > 0) await api.browser.loadDir(curPath);
       } catch (err) {
         api.native.call('system.toast', { text: 'Ошибка переноса: ' + err.message });
         updateSubmitBtn();
@@ -656,13 +1047,70 @@ export async function init(api) {
     };
   }
 
-  async function executeTransfer({ entries, targetDir, relPath, commonTags, tableCols, useAvif }) {
+  async function enqueueVideoJob({ videoEntries, targetDir, relPath, commonTags }) {
+    await ensureTermuxReady();
+
+    const presetSpec = VIDEO_PRESETS[cfg.videoPreset] || VIDEO_PRESETS.normal;
+    const jobId = `job_${Date.now()}`;
+    const jobDir = `${VIDEO_JOBS_DIR}/${jobId}`;
+    await api.native.call('fs.mkdir', { path: jobDir });
+
+    const folderTags = relPath.replace(/\//g, ' ');
+    const tasks = videoEntries.map((entry, idx) => ({
+      idx,
+      srcPath: entry.srcPath,
+      origName: entry.origName,
+      targetDir,
+      relPath,
+      stem: (entry.editStem || '').trim() || getStemAndExt(entry.origName).stem,
+      ext: entry.ext,
+      origSize: entry.size,
+      mtimeMs: entry.mtimeMs || Date.now(),
+      createdStr: entry.createdStr,
+      changedStr: entry.changedStr,
+      commonTags,
+      folderTags,
+      indivTags: entry.indivTags || '',
+      gpsTag: entry.gpsTag || ''
+    }));
+
+    const tsvLines = tasks.map((t) => [
+      t.idx,
+      sanitizeTsvField(t.srcPath),
+      presetSpec.preset,
+      presetSpec.crf,
+      presetSpec.lp,
+      '0.90',
+      cfg.videoAudioCodec
+    ].join('\t'));
+
+    await api.native.call('fs.writeText', {
+      path: `${jobDir}/manifest.json`,
+      text: JSON.stringify({ jobId, createdAt: Date.now(), tasks })
+    });
+    await api.native.call('fs.writeText', {
+      path: `${jobDir}/tasks.tsv`,
+      text: tsvLines.join('\n') + '\n'
+    });
+
+    await triggerTermuxWorker();
+    await updateVideoNotification({
+      active: true,
+      title: 'To Vault: сжатие видео AV1',
+      text: `В очереди: ${tasks.length} ${pluralFiles(tasks.length)}`
+    });
+    await processVideoJobs();
+    return tasks.length;
+  }
+
+  async function executeTransfer({ entries, targetDir, relPath, commonTags, tableCols, useAvif, useVideoAv1 }) {
     const activeEntries = entries.filter((e) => !e.skipSelected);
-    const spinner = createSpinnerModal(
-      useAvif ? 'Кодирование AVIF и перенос...' : 'Перенос файлов...',
-      activeEntries.length,
-      null
-    );
+    const videoEntries = useVideoAv1 ? activeEntries.filter((e) => VIDEO_EXTS.has(e.ext)) : [];
+    const syncEntries = useVideoAv1 ? activeEntries.filter((e) => !VIDEO_EXTS.has(e.ext)) : activeEntries;
+
+    if (videoEntries.length > 0) {
+      await ensureTermuxReady();
+    }
 
     let moved = 0;
     let skippedUser = entries.length - activeEntries.length;
@@ -676,101 +1124,112 @@ export async function init(api) {
     const folderTags = relPath.replace(/\//g, ' ');
     const addedStr = formatSqlDate(Date.now());
 
-    try {
-      for (let i = 0; i < activeEntries.length; i++) {
-        const entry = activeEntries[i];
-        spinner.setCounter(`${i + 1} / ${activeEntries.length}`);
+    if (syncEntries.length > 0) {
+      const spinner = createSpinnerModal(
+        useAvif ? 'Кодирование AVIF и перенос...' : 'Перенос файлов...',
+        syncEntries.length,
+        null
+      );
 
-        const stem = (entry.editStem || '').trim() || getStemAndExt(entry.origName).stem;
-        let finalName = '';
-        let finalPath = '';
-        let finalSize = entry.size;
-        let extraAutoTag = '';
-        let wasConverted = false;
+      try {
+        for (let i = 0; i < syncEntries.length; i++) {
+          const entry = syncEntries[i];
+          spinner.setCounter(`${i + 1} / ${syncEntries.length}`);
 
-        if (useAvif && AVIF_CONVERT_EXTS.has(entry.ext)) {
-          const avifTarget = await resolveUniqueDest(targetDir, stem, 'avif', null);
-          const conv = await api.native.call('media.convertToAvif', {
-            srcPath: entry.srcPath,
-            destPath: avifTarget.destPath,
-            quality: cfg.avifQuality,
-            maxRatio: 0.90
-          });
+          const stem = (entry.editStem || '').trim() || getStemAndExt(entry.origName).stem;
+          let finalName = '';
+          let finalPath = '';
+          let finalSize = entry.size;
+          let extraAutoTag = '';
+          let wasConverted = false;
 
-          if (conv.converted) {
-            wasConverted = true;
-            avifCount++;
-            finalName = avifTarget.fileName;
-            finalPath = conv.destPath;
-            finalSize = conv.avifSize;
-            totalOrigBytes += entry.size;
-            totalFinalBytes += finalSize;
-            if (avifTarget.renamed) notes.push(`Переименован: ${finalName}`);
-          } else {
-            if (conv.reason === 'limit') {
-              extraAutoTag = conv.tag || 'avif_limit';
-              notes.push(`Лимит AVIF (перенесён оригинал, тег ${extraAutoTag}): ${entry.origName}`);
-            } else if (conv.reason === 'ratio') {
-              notes.push(`AVIF > 90% (перенесён оригинал): ${entry.origName}`);
-            } else if (conv.reason === 'animated') {
-              notes.push(`Анимация (перенесён оригинал): ${entry.origName}`);
-            } else if (conv.error) {
-              notes.push(`${conv.error} (перенесён оригинал): ${entry.origName}`);
+          if (useAvif && AVIF_CONVERT_EXTS.has(entry.ext)) {
+            const avifTarget = await resolveUniqueDest(targetDir, stem, 'avif', null);
+            const conv = await api.native.call('media.convertToAvif', {
+              srcPath: entry.srcPath,
+              destPath: avifTarget.destPath,
+              quality: cfg.avifQuality,
+              maxRatio: 0.90
+            });
+
+            if (conv.converted) {
+              wasConverted = true;
+              avifCount++;
+              finalName = avifTarget.fileName;
+              finalPath = conv.destPath;
+              finalSize = conv.avifSize;
+              totalOrigBytes += entry.size;
+              totalFinalBytes += finalSize;
+              if (avifTarget.renamed) notes.push(`Переименован: ${finalName}`);
+            } else {
+              if (conv.reason === 'limit') {
+                extraAutoTag = conv.tag || 'avif_limit';
+                notes.push(`Лимит AVIF (перенесён оригинал, тег ${extraAutoTag}): ${entry.origName}`);
+              } else if (conv.reason === 'ratio') {
+                notes.push(`AVIF > 90% (перенесён оригинал): ${entry.origName}`);
+              } else if (conv.reason === 'animated') {
+                notes.push(`Анимация (перенесён оригинал): ${entry.origName}`);
+              } else if (conv.error) {
+                notes.push(`${conv.error} (перенесён оригинал): ${entry.origName}`);
+              }
             }
           }
-        }
 
-        if (!wasConverted) {
-          const origTarget = await resolveUniqueDest(targetDir, stem, entry.ext, entry.size);
-          if (origTarget.skippedDisk) {
-            skippedDisk++;
-            notes.push(`Пропущен (есть на диске с тем же размером): ${origTarget.fileName}`);
-            continue;
+          if (!wasConverted) {
+            const origTarget = await resolveUniqueDest(targetDir, stem, entry.ext, entry.size);
+            if (origTarget.skippedDisk) {
+              skippedDisk++;
+              notes.push(`Пропущен (есть на диске с тем же размером): ${origTarget.fileName}`);
+              continue;
+            }
+            if (origTarget.renamed) notes.push(`Переименован при конфликте: ${origTarget.fileName}`);
+
+            await api.native.call('fs.move', { from: entry.srcPath, to: origTarget.destPath, overwrite: false });
+            finalName = origTarget.fileName;
+            finalPath = origTarget.destPath;
+            finalSize = entry.size;
           }
-          if (origTarget.renamed) notes.push(`Переименован при конфликте: ${origTarget.fileName}`);
 
-          await api.native.call('fs.move', { from: entry.srcPath, to: origTarget.destPath, overwrite: false });
-          finalName = origTarget.fileName;
-          finalPath = origTarget.destPath;
-          finalSize = entry.size;
+          let tagsStr = prepareTags(`${commonTags} ${folderTags} ${entry.indivTags} ${extraAutoTag}`);
+          if (entry.gpsTag) {
+            tagsStr = tagsStr ? `${tagsStr} ${entry.gpsTag}` : entry.gpsTag;
+          }
+
+          await insertArchiveRow(tableCols, {
+            finalName,
+            relPath,
+            finalSize,
+            createdStr: entry.createdStr,
+            changedStr: entry.changedStr,
+            addedStr,
+            tagsStr
+          });
+
+          if (wasConverted) {
+            await api.native.call('fs.delete', { path: entry.srcPath, recursive: false });
+          }
+
+          scanPaths.push(finalPath, entry.srcPath);
+          movedNames.push(finalName);
+          moved++;
         }
-
-        let tagsStr = prepareTags(`${commonTags} ${folderTags} ${entry.indivTags} ${extraAutoTag}`);
-        if (entry.gpsTag) {
-          tagsStr = tagsStr ? `${tagsStr} ${entry.gpsTag}` : entry.gpsTag;
+      } finally {
+        spinner.close();
+        if (scanPaths.length > 0) {
+          await api.native.call('fs.mediaScan', { paths: scanPaths });
         }
-
-        const dbRelPath = relPath ? `${relPath}/` : '';
-        const cols = ['name', 'path', 'size', 'created', 'changed', 'added', 'tags'];
-        const vals = [finalName, dbRelPath, finalSize, entry.createdStr, entry.changedStr, addedStr, tagsStr];
-
-        if (tableCols.has('old_file_name')) { cols.push('old_file_name'); vals.push(''); }
-        if (tableCols.has('title')) { cols.push('title'); vals.push(''); }
-        if (tableCols.has('upd_at')) { cols.push('upd_at'); vals.push(addedStr); }
-
-        await api.native.call('db.execute', {
-          alias: DB_ALIAS,
-          sql: `INSERT INTO archivarius (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`,
-          params: vals
-        });
-
-        if (wasConverted) {
-          await api.native.call('fs.delete', { path: entry.srcPath, recursive: false });
-        }
-
-        scanPaths.push(finalPath, entry.srcPath);
-        movedNames.push(finalName);
-        moved++;
       }
-    } finally {
-      spinner.close();
     }
 
-    if (scanPaths.length > 0) {
-      await api.native.call('fs.mediaScan', { paths: scanPaths });
+    let queuedVideos = 0;
+    if (videoEntries.length > 0) {
+      queuedVideos = await enqueueVideoJob({ videoEntries, targetDir, relPath, commonTags });
+      notes.push(`В фоновую очередь сжатия видео (AV1) добавлено: ${queuedVideos}`);
     }
 
     return {
+      immediateCount: syncEntries.length,
+      queuedVideos,
       moved,
       skippedUser,
       skippedDisk,
@@ -836,7 +1295,6 @@ export async function init(api) {
     backdrop.onclick = (e) => { if (e.target === backdrop) close(); };
   }
 
-  // Кнопка "Vault" (только вне/внутри — всегда в слоте)
   api.slots.register('browser:bulk-actions', ({ paths }) => {
     if (!paths || paths.length === 0) return null;
     const btn = document.createElement('button');
@@ -846,7 +1304,6 @@ export async function init(api) {
     return btn;
   }, 2);
 
-  // Кнопка удаления в корзину 🗑️ в первой строке выделения (ТОЛЬКО внутри Vault)
   api.slots.register('browser:bulk-row1', ({ paths }) => {
     const curPath = api.store.get().currentPath;
     if (!isInsideVault(curPath)) return null;
@@ -864,7 +1321,6 @@ export async function init(api) {
     return btn;
   }, 20);
 
-  // Кнопка удаления 🗑️ в верхнем оверлее photo-viewer (ТОЛЬКО внутри Vault)
   api.slots.register('viewer:overlay-top', ({ file, viewer }) => {
     if (!file || !isInsideVault(file.path)) return null;
     const btn = document.createElement('button');
@@ -906,6 +1362,12 @@ export async function init(api) {
       ctx.handled = true;
     }
   }, 70);
+
+  window.addEventListener('app:resume', () => {
+    processVideoJobs();
+  });
+
+  processVideoJobs();
 }
 
 function esc(v) {

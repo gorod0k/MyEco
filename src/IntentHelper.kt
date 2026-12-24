@@ -16,6 +16,18 @@ import java.io.File
 
 class IntentHelper(private val activity: Activity) {
 
+    fun hasPermission(permission: String): Boolean {
+        return activity.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
+    }
+
+    fun requestPermission(permission: String, requestCode: Int = 1003): JSONObject {
+        if (!hasPermission(permission)) {
+            activity.requestPermissions(arrayOf(permission), requestCode)
+            return JSONObject().put("requested", true).put("granted", false)
+        }
+        return JSONObject().put("requested", false).put("granted", true)
+    }
+
     fun isInstalled(packageName: String): Boolean {
         return try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -112,6 +124,16 @@ class IntentHelper(private val activity: Activity) {
             }
         }
 
+        params.optJSONObject("stringArrayExtras")?.let { arrExtras ->
+            val keys = arrExtras.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val v = arrExtras.getJSONArray(k)
+                val arr = Array(v.length()) { i -> v.getString(i) }
+                intent.putExtra(k, arr)
+            }
+        }
+
         params.optJSONObject("uriExtras")?.let { uriExtras ->
             val keys = uriExtras.keys()
             while (keys.hasNext()) {
@@ -165,6 +187,15 @@ class IntentHelper(private val activity: Activity) {
                     }
                 }
             }
+        }
+
+        if (mode == "foregroundservice") {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                activity.startForegroundService(intent)
+            } else {
+                activity.startService(intent)
+            }
+            return JSONObject().put("ok", true)
         }
 
         activity.runOnUiThread {
