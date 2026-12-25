@@ -474,10 +474,14 @@ export async function init(api) {
     actionRow.className = 'controls-group';
     if (scanState.running) {
       const p = scanState.progress || {};
-      const progTxt = p.total > 0 ? `${p.done}/${p.total} · ${p.currentFile || ''}` : (p.currentFile || 'Сканирование...');
+      const topTxt = p.total > 0 ? `Индексация: ${p.done}/${p.total}` : 'Сканирование...';
+      const subTxt = p.currentDir || p.currentFile || '';
       const statusEl = document.createElement('div');
-      statusEl.style.cssText = 'font-size:12px;color:#93c5fd;flex:1;min-width:0;word-break:break-all';
-      statusEl.textContent = `В процессе: ${progTxt}`;
+      statusEl.style.cssText = 'flex:1;min-width:0;display:flex;flex-direction:column;gap:2px';
+      statusEl.innerHTML = `
+        <div style="font-size:12px;color:#93c5fd;font-weight:600">${esc(topTxt)}</div>
+        ${subTxt ? `<div style="font-size:11px;color:var(--muted);word-break:break-all">${esc(subTxt)}</div>` : ''}
+      `;
       const stopBtn = document.createElement('button');
       stopBtn.className = 'btn sm danger';
       stopBtn.textContent = 'Отмена';

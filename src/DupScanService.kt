@@ -283,13 +283,15 @@ class DupScanService : Service() {
 
         if (totalToHash > 0) {
             val batch = ArrayList<IndexedImage>(40)
+            var lastDir = ""
             for (i in 0 until totalToHash) {
                 if (cancelRequested) break
                 val c = toHash[i]
-                if (i == 0 || i % 5 == 0 || i + 1 == totalToHash) {
+                if (c.dir != lastDir || i == 0 || i % 5 == 0 || i + 1 == totalToHash) {
+                    lastDir = c.dir
                     val title = "Индексация: ${i + 1}/$totalToHash"
-                    updateProgressNotification(title, c.name, i + 1, totalToHash, false)
-                    emitState(c.name, i + 1, totalToHash)
+                    updateProgressNotification(title, c.dir, i + 1, totalToHash, false)
+                    emitState(c.dir, i + 1, totalToHash)
                 }
 
                 val item = computeImageHashes(c)
@@ -365,31 +367,41 @@ class DupScanService : Service() {
     ) {
         if (cancelRequested || depth > 14) return
         val list = dir.listFiles() ?: return
+        val files = ArrayList<File>()
+        val subdirs = ArrayList<File>()
         for (f in list) {
-            if (cancelRequested) return
             if (f.name.startsWith(".")) continue
             if (f.isDirectory) {
-                if (includeSubdirs && !f.name.endsWith("_files")) {
-                    collectImages(f, true, depth + 1, seen, out)
-                }
+                if (includeSubdirs && !f.name.endsWith("_files")) subdirs.add(f)
             } else if (f.isFile) {
-                val ext = f.name.substringAfterLast('.', "").lowercase(Locale.US)
-                if (SCAN_IMAGE_EXTS.contains(ext)) {
-                    val abs = f.absolutePath
-                    if (seen.add(abs)) {
-                        out.add(
-                            CandidateFile(
-                                path = abs,
-                                name = f.name,
-                                dir = dir.absolutePath,
-                                size = f.length(),
-                                mtime = f.lastModified(),
-                                ext = ext
-                            )
+                files.add(f)
+            }
+        }
+        files.sortBy { it.name.lowercase(Locale.US) }
+        subdirs.sortBy { it.name.lowercase(Locale.US) }
+
+        for (f in files) {
+            if (cancelRequested) return
+            val ext = f.name.substringAfterLast('.', "").lowercase(Locale.US)
+            if (SCAN_IMAGE_EXTS.contains(ext)) {
+                val abs = f.absolutePath
+                if (seen.add(abs)) {
+                    out.add(
+                        CandidateFile(
+                            path = abs,
+                            name = f.name,
+                            dir = dir.absolutePath,
+                            size = f.length(),
+                            mtime = f.lastModified(),
+                            ext = ext
                         )
-                    }
+                    )
                 }
             }
+        }
+        for (sub in subdirs) {
+            if (cancelRequested) return
+            collectImages(sub, true, depth + 1, seen, out)
         }
     }
 
@@ -805,15 +817,15 @@ class DupScanService : Service() {
         } catch (_: Throwable) {}
     }
 
-    private fun emitState(currentFile: String, done: Int, total: Int) {
+    private fun emitState(currentDir: String, done: Int, total: Int) {
         val detail = JSONObject()
             .put("running", isRunning)
-            .put("currentFile", currentFile)
+            .put("currentDir", currentDir)
             .put("done", done)
             .put("total", total)
         synchronized(lastProgress) {
             lastProgress.put("running", isRunning)
-            lastProgress.put("currentFile", currentFile)
+            lastProgress.put("currentDir", currentDir)
             lastProgress.put("done", done)
             lastProgress.put("total", total)
         }
@@ -848,7 +860,7 @@ class DupScanService : Service() {
         return NotificationCompat.Builder(this, NotificationHelper.PROGRESS_CHANNEL)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setContentTitle(scaledText(title, 0.86f))
-            .setContentText(scaledText(text, 0.90f))
+            .setContentText(scaledText(text, 0.84f))
             .setOngoing(true)
             .setAutoCancel(false)
             .setOnlyAlertOnce(true)
