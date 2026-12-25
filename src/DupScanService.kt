@@ -11,6 +11,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.ImageDecoder
+import android.graphics.Matrix
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
@@ -23,7 +24,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
@@ -31,6 +34,8 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -51,6 +56,7 @@ class DupScanService : Service() {
         const val RESULT_FILE = "/sdcard/MyEco/tmp/dup_scan_result.json"
         const val DEFAULT_CACHE_DB = "/sdcard/MyEco/data/dup_cache.db"
 
+        private const val WORKER_THREADS = 4
         private val SCAN_IMAGE_EXTS = setOf("jpg", "jpeg", "png", "webp", "bmp", "heic", "heif", "avif")
 
         @Volatile
@@ -80,11 +86,9 @@ class DupScanService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private val dbManager = DbManager.shared
 
-    private val cosTable: Array<DoubleArray> by lazy {
-        Array(32) { x ->
-            DoubleArray(9) { u ->
-                cos(((2 * x + 1) * u * PI) / 64.0)
-            }
+    private val cosTable: Array<DoubleArray> = Array(32) { x ->
+        DoubleArray(9) { u ->
+            cos(((2 * x + 1) * u * PI) / 64.0)
         }
     }
 
@@ -224,7 +228,6 @@ class DupScanService : Service() {
         dbManager.ensureOpen("dup_cache", cacheDbPath)
         ensureCacheSchema()
 
-        // 1. Сбор списка файлов
         updateProgressNotification("Поиск дублей", "Поиск изображений в папках...", 0, 0, true)
         emitState("Поиск изображений в папках...", 0, 0)
 
@@ -242,7 +245,6 @@ class DupScanService : Service() {
             return
         }
 
-        // 2. Загрузить кэш из dup_cache.db
         val cachedRows = loadCacheMap()
         val indexed = ArrayList<IndexedImage>(candidates.size)
         val toHash = ArrayList<CandidateFile>()
@@ -250,9 +252,6 @@ class DupScanService : Service() {
         for (c in candidates) {
             val cached = cachedRows[c.path]
             if (cached != null && cached.optLong("size") == c.size && cached.optLong("mtime") == c.mtime) {
-                if (cached.optString("deleted_at", "").isNotBlank()) {
-                    // ранее помечен как удалённый, но если файл всё ещё физически лежит и не удалялся — проверим; обычно удалённого файла нет
-                }
                 val colorArr = parseColorSig(cached.optString("color_sig", ""))
                 if (colorArr != null && cached.optInt("width", 0) > 0 && cached.optInt("height", 0) > 0) {
                     indexed.add(
@@ -278,38 +277,74 @@ class DupScanService : Service() {
         }
 
         val totalToHash = toHash.size
-        var hashedCount = 0
-        var cachedHits = indexed.size
+        val hashedCounter = AtomicInteger(0)
+        val cachedHits = indexed.size
 
         if (totalToHash > 0) {
-            val batch = ArrayList<IndexedImage>(40)
-            var lastDir = ""
-            for (i in 0 until totalToHash) {
-                if (cancelRequested) break
-                val c = toHash[i]
-                if (c.dir != lastDir || i == 0 || i % 5 == 0 || i + 1 == totalToHash) {
-                    lastDir = c.dir
-                    val title = "Индексация: ${i + 1}/$totalToHash"
-                    updateProgressNotification(title, c.dir, i + 1, totalToHash, false)
-                    emitState(c.dir, i + 1, totalToHash)
-                }
+            val pool = Executors.newFixedThreadPool(WORKER_THREADS).asCoroutineDispatcher()
+            try {
+                val nextIdx = AtomicInteger(0)
+                val doneCount = AtomicInteger(0)
+                val batch = ArrayList<IndexedImage>(48)
+                val batchLock = Any()
+                val progressLock = Any()
+                var lastReportedDir = ""
 
-                val item = computeImageHashes(c)
-                if (item != null) {
-                    indexed.add(item)
-                    batch.add(item)
-                    hashedCount++
-                    if (batch.size >= 40) {
-                        upsertBatch(batch)
-                        batch.clear()
+                val workerJobs = (0 until WORKER_THREADS).map {
+                    scope.launch(pool) {
+                        while (!cancelRequested) {
+                            val idx = nextIdx.getAndIncrement()
+                            if (idx >= totalToHash) break
+                            val c = toHash[idx]
+
+                            val item = computeImageHashes(c)
+                            val curDone = doneCount.incrementAndGet()
+
+                            var shouldReport = false
+                            synchronized(progressLock) {
+                                if (c.dir != lastReportedDir || curDone == 1 || curDone % 8 == 0 || curDone == totalToHash) {
+                                    lastReportedDir = c.dir
+                                    shouldReport = true
+                                }
+                            }
+                            if (shouldReport) {
+                                val title = "Индексация: $curDone/$totalToHash"
+                                updateProgressNotification(title, c.dir, curDone, totalToHash, false)
+                                emitState(c.dir, curDone, totalToHash)
+                            }
+
+                            if (item != null) {
+                                var flushList: List<IndexedImage>? = null
+                                synchronized(batchLock) {
+                                    indexed.add(item)
+                                    hashedCounter.incrementAndGet()
+                                    batch.add(item)
+                                    if (batch.size >= 40) {
+                                        flushList = batch.toList()
+                                        batch.clear()
+                                    }
+                                }
+                                flushList?.let { upsertBatch(it) }
+                            }
+                        }
                     }
                 }
-            }
-            if (batch.isNotEmpty()) {
-                upsertBatch(batch)
-                batch.clear()
+                workerJobs.joinAll()
+
+                val rem = synchronized(batchLock) {
+                    val copy = batch.toList()
+                    batch.clear()
+                    copy
+                }
+                if (rem.isNotEmpty()) {
+                    upsertBatch(rem)
+                }
+            } finally {
+                pool.close()
             }
         }
+
+        val hashedCount = hashedCounter.get()
 
         if (cancelRequested) {
             writeResult(
@@ -322,7 +357,6 @@ class DupScanService : Service() {
             return
         }
 
-        // 3. Кластеризация дублей
         updateProgressNotification("Поиск дублей", "Сравнение ${indexed.size} фото...", totalToHash, totalToHash.coerceAtLeast(1), true)
         emitState("Сравнение ${indexed.size} фото...", indexed.size, indexed.size)
 
@@ -493,31 +527,48 @@ class DupScanService : Service() {
 
     private fun computeImageHashes(c: CandidateFile): IndexedImage? {
         var bmp32: Bitmap? = null
-        var bmp9x8: Bitmap? = null
-        var bmp3x3: Bitmap? = null
         return try {
             var origW = 0
             var origH = 0
+            var dateFromExif: String? = null
             val file = File(c.path)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                val src = ImageDecoder.createSource(file)
-                bmp32 = ImageDecoder.decodeBitmap(src) { decoder, info, _ ->
-                    origW = info.size.width
-                    origH = info.size.height
-                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-                    decoder.setTargetSize(32, 32)
+            val isJpeg = c.ext == "jpg" || c.ext == "jpeg"
+
+            if (isJpeg) {
+                val decoded = decodeJpegFast32(file)
+                if (decoded != null) {
+                    bmp32 = decoded.bmp32
+                    origW = decoded.origW
+                    origH = decoded.origH
+                    dateFromExif = decoded.exifDate
                 }
-            } else {
-                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeFile(c.path, bounds)
-                origW = bounds.outWidth
-                origH = bounds.outHeight
-                if (origW <= 0 || origH <= 0) return null
-                val sample = max(1, min(origW, origH) / 64)
-                val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-                val raw = BitmapFactory.decodeFile(c.path, opts) ?: return null
-                bmp32 = Bitmap.createScaledBitmap(raw, 32, 32, true)
-                if (bmp32 !== raw) raw.recycle()
+            }
+
+            if (bmp32 == null) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    val src = ImageDecoder.createSource(file)
+                    bmp32 = ImageDecoder.decodeBitmap(src) { decoder, info, _ ->
+                        origW = info.size.width
+                        origH = info.size.height
+                        decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                        decoder.setTargetSize(32, 32)
+                    }
+                } else {
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeFile(c.path, bounds)
+                    origW = bounds.outWidth
+                    origH = bounds.outHeight
+                    if (origW <= 0 || origH <= 0) return null
+                    var sample = 1
+                    while (min(origW, origH) / (sample * 2) >= 64) sample *= 2
+                    val opts = BitmapFactory.Options().apply {
+                        inSampleSize = sample
+                        inPreferredConfig = Bitmap.Config.ARGB_8888
+                    }
+                    val raw = BitmapFactory.decodeFile(c.path, opts) ?: return null
+                    bmp32 = Bitmap.createScaledBitmap(raw, 32, 32, true)
+                    if (bmp32 !== raw) raw.recycle()
+                }
             }
 
             if (origW <= 0 || origH <= 0 || bmp32 == null) return null
@@ -528,15 +579,22 @@ class DupScanService : Service() {
             }
             val safeBmp = bmp32 ?: return null
 
-            bmp9x8 = Bitmap.createScaledBitmap(safeBmp, 9, 8, true)
-            val dhash = calcDHash(bmp9x8)
+            val pixels = IntArray(32 * 32)
+            safeBmp.getPixels(pixels, 0, 32, 0, 0, 32, 32)
 
-            val phash = calcPHash(safeBmp)
+            val lum = DoubleArray(32 * 32)
+            for (i in 0 until 1024) {
+                val p = pixels[i]
+                lum[i] = 0.299 * Color.red(p) + 0.587 * Color.green(p) + 0.114 * Color.blue(p)
+            }
 
-            bmp3x3 = Bitmap.createScaledBitmap(safeBmp, 3, 3, true)
-            val colorSig = calcColorSig(bmp3x3)
+            val dhash = calcDHashFromLum32(lum)
+            val phash = calcPHashFromLum32(lum)
+            val colorSig = calcColorSigFromPixels32(pixels)
 
-            val dateTaken = readDateTaken(file, c.mtime)
+            val dateTaken = parseDateFromFilename(c.name)
+                ?: dateFromExif
+                ?: readDateTakenFromExif(file, c.mtime)
 
             IndexedImage(
                 path = c.path,
@@ -556,24 +614,120 @@ class DupScanService : Service() {
             null
         } finally {
             try { bmp32?.recycle() } catch (_: Throwable) {}
-            try { bmp9x8?.recycle() } catch (_: Throwable) {}
-            try { bmp3x3?.recycle() } catch (_: Throwable) {}
         }
     }
 
-    private fun calcDHash(bmp9x8: Bitmap): Long {
-        val pixels = IntArray(9 * 8)
-        bmp9x8.getPixels(pixels, 0, 9, 0, 0, 9, 8)
+    private data class JpegFastResult(val bmp32: Bitmap, val origW: Int, val origH: Int, val exifDate: String?)
+
+    private fun decodeJpegFast32(file: File): JpegFastResult? {
+        var rawBmp: Bitmap? = null
+        var scaled: Bitmap? = null
+        return try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, bounds)
+            val rawW = bounds.outWidth
+            val rawH = bounds.outHeight
+            if (rawW <= 0 || rawH <= 0) return null
+
+            var sample = 1
+            while (min(rawW, rawH) / (sample * 2) >= 64) {
+                sample *= 2
+            }
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            rawBmp = BitmapFactory.decodeFile(file.absolutePath, opts) ?: return null
+            scaled = if (rawBmp.width == 32 && rawBmp.height == 32) {
+                rawBmp
+            } else {
+                Bitmap.createScaledBitmap(rawBmp, 32, 32, true)
+            }
+            if (scaled !== rawBmp) {
+                rawBmp.recycle()
+                rawBmp = null
+            }
+
+            var orientation = ExifInterface.ORIENTATION_NORMAL
+            var exifDate: String? = null
+            try {
+                val exif = ExifInterface(file.absolutePath)
+                orientation = exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+                val rawDate = exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL)
+                    ?: exif.getAttribute(ExifInterface.TAG_DATETIME)
+                exifDate = parseExifDateStr(rawDate)
+            } catch (_: Throwable) {}
+
+            val oriented = applyExifOrientation(scaled!!, orientation)
+            scaled = null
+            val swap = orientation == ExifInterface.ORIENTATION_TRANSPOSE ||
+                orientation == ExifInterface.ORIENTATION_ROTATE_90 ||
+                orientation == ExifInterface.ORIENTATION_TRANSVERSE ||
+                orientation == ExifInterface.ORIENTATION_ROTATE_270
+
+            JpegFastResult(
+                bmp32 = oriented,
+                origW = if (swap) rawH else rawW,
+                origH = if (swap) rawW else rawH,
+                exifDate = exifDate
+            )
+        } catch (_: Throwable) {
+            try { rawBmp?.recycle() } catch (_: Throwable) {}
+            try { scaled?.recycle() } catch (_: Throwable) {}
+            null
+        }
+    }
+
+    private fun applyExifOrientation(bmp: Bitmap, orientation: Int): Bitmap {
+        val m = Matrix()
+        when (orientation) {
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> m.setScale(-1f, 1f)
+            ExifInterface.ORIENTATION_ROTATE_180 -> m.setRotate(180f)
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> m.setScale(1f, -1f)
+            ExifInterface.ORIENTATION_TRANSPOSE -> {
+                m.setRotate(90f)
+                m.postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_ROTATE_90 -> m.setRotate(90f)
+            ExifInterface.ORIENTATION_TRANSVERSE -> {
+                m.setRotate(-90f)
+                m.postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_ROTATE_270 -> m.setRotate(270f)
+            else -> return bmp
+        }
+        val rotated = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)
+        if (rotated !== bmp) bmp.recycle()
+        return rotated
+    }
+
+    private fun calcDHashFromLum32(lum: DoubleArray): Long {
+        val grid = DoubleArray(9 * 8)
+        for (gy in 0 until 8) {
+            val yStart = gy * 4
+            val yEnd = yStart + 4
+            for (gx in 0 until 9) {
+                val xStart = (gx * 32) / 9
+                val xEnd = ((gx + 1) * 32) / 9
+                var sum = 0.0
+                var cnt = 0
+                for (y in yStart until yEnd) {
+                    val rowOff = y * 32
+                    for (x in xStart until xEnd) {
+                        sum += lum[rowOff + x]
+                        cnt++
+                    }
+                }
+                grid[gy * 9 + gx] = if (cnt > 0) sum / cnt else 0.0
+            }
+        }
+
         var hash = 0L
         var bit = 0
         for (y in 0 until 8) {
             val rowOff = y * 9
             for (x in 0 until 8) {
-                val p1 = pixels[rowOff + x]
-                val p2 = pixels[rowOff + x + 1]
-                val l1 = 299 * Color.red(p1) + 587 * Color.green(p1) + 114 * Color.blue(p1)
-                val l2 = 299 * Color.red(p2) + 587 * Color.green(p2) + 114 * Color.blue(p2)
-                if (l1 > l2) {
+                if (grid[rowOff + x] > grid[rowOff + x + 1]) {
                     hash = hash or (1L shl bit)
                 }
                 bit++
@@ -582,24 +736,14 @@ class DupScanService : Service() {
         return hash
     }
 
-    private fun calcPHash(bmp32: Bitmap): Long {
-        val pixels = IntArray(32 * 32)
-        bmp32.getPixels(pixels, 0, 32, 0, 0, 32, 32)
-        val lum = Array(32) { y ->
-            DoubleArray(32) { x ->
-                val p = pixels[y * 32 + x]
-                0.299 * Color.red(p) + 0.587 * Color.green(p) + 0.114 * Color.blue(p)
-            }
-        }
-
-        // Separable 2D DCT for frequencies 1..8 (64 AC coefficients)
+    private fun calcPHashFromLum32(lum: DoubleArray): Long {
         val temp = Array(32) { DoubleArray(9) }
         for (y in 0 until 32) {
-            val row = lum[y]
+            val rowOff = y * 32
             for (u in 1..8) {
                 var sum = 0.0
                 for (x in 0 until 32) {
-                    sum += row[x] * cosTable[x][u]
+                    sum += lum[rowOff + x] * cosTable[x][u]
                 }
                 temp[y][u] = sum
             }
@@ -630,15 +774,30 @@ class DupScanService : Service() {
         return hash
     }
 
-    private fun calcColorSig(bmp3x3: Bitmap): IntArray {
-        val pixels = IntArray(9)
-        bmp3x3.getPixels(pixels, 0, 3, 0, 0, 3, 3)
+    private fun calcColorSigFromPixels32(pixels: IntArray): IntArray {
+        val bounds = intArrayOf(0, 11, 21, 32)
         val out = IntArray(27)
-        for (i in 0 until 9) {
-            val p = pixels[i]
-            out[i * 3] = Color.red(p)
-            out[i * 3 + 1] = Color.green(p)
-            out[i * 3 + 2] = Color.blue(p)
+        var idx = 0
+        for (by in 0 until 3) {
+            for (bx in 0 until 3) {
+                var rSum = 0
+                var gSum = 0
+                var bSum = 0
+                var cnt = 0
+                for (y in bounds[by] until bounds[by + 1]) {
+                    val rowOff = y * 32
+                    for (x in bounds[bx] until bounds[bx + 1]) {
+                        val p = pixels[rowOff + x]
+                        rSum += Color.red(p)
+                        gSum += Color.green(p)
+                        bSum += Color.blue(p)
+                        cnt++
+                    }
+                }
+                out[idx++] = rSum / cnt
+                out[idx++] = gSum / cnt
+                out[idx++] = bSum / cnt
+            }
         }
         return out
     }
@@ -654,18 +813,39 @@ class DupScanService : Service() {
         return arr
     }
 
-    private fun readDateTaken(file: File, mtime: Long): String {
+    private fun parseDateFromFilename(name: String): String? {
+        val m1 = Regex("""(?:IMG|PANO|VID|MVIMG|PXL)_?(20\d{2})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})""", RegexOption.IGNORE_CASE).find(name)
+        if (m1 != null) {
+            val g = m1.groupValues
+            return "${g[1]}-${g[2]}-${g[3]} ${g[4]}:${g[5]}:${g[6]}"
+        }
+        val m2 = Regex("""Screenshot_(20\d{2})-(\d{2})-(\d{2})-(\d{2})-(\d{2})-(\d{2})""", RegexOption.IGNORE_CASE).find(name)
+        if (m2 != null) {
+            val g = m2.groupValues
+            return "${g[1]}-${g[2]}-${g[3]} ${g[4]}:${g[5]}:${g[6]}"
+        }
+        val m3 = Regex("""^(20\d{2})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})""").find(name)
+        if (m3 != null) {
+            val g = m3.groupValues
+            return "${g[1]}-${g[2]}-${g[3]} ${g[4]}:${g[5]}:${g[6]}"
+        }
+        return null
+    }
+
+    private fun parseExifDateStr(raw: String?): String? {
+        val s = raw?.trim().orEmpty()
+        if (s.isEmpty()) return null
+        val m = Regex("""^(\d{4})[:\-](\d{2})[:\-](\d{2})[T\s]+(\d{2}):(\d{2}):(\d{2})""").find(s) ?: return null
+        val g = m.groupValues
+        return "${g[1]}-${g[2]}-${g[3]} ${g[4]}:${g[5]}:${g[6]}"
+    }
+
+    private fun readDateTakenFromExif(file: File, mtime: Long): String {
         try {
             val exif = ExifInterface(file.absolutePath)
             val raw = exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL)
                 ?: exif.getAttribute(ExifInterface.TAG_DATETIME)
-            if (!raw.isNullOrBlank()) {
-                val m = Regex("""^(\d{4})[:\-](\d{2})[:\-](\d{2})[T\s]+(\d{2}):(\d{2}):(\d{2})""").find(raw.trim())
-                if (m != null) {
-                    val g = m.groupValues
-                    return "${g[1]}-${g[2]}-${g[3]} ${g[4]}:${g[5]}:${g[6]}"
-                }
-            }
+            parseExifDateStr(raw)?.let { return it }
         } catch (_: Throwable) {}
         return SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date(mtime))
     }
