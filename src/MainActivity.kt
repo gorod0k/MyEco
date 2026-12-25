@@ -214,6 +214,16 @@ class MainActivity : Activity(), NativeBridge.UiActions {
                 }
             }
         }
+        DupScanService.listener = { evName, detail ->
+            runOnUiThread {
+                if (evName == "dup:state") {
+                    setKeepScreenOn("dup_service", detail.optBoolean("running", false))
+                }
+                if (webViewLoaded["core"] == true && !coreLoadFailed) {
+                    emitToJs("core", evName, detail)
+                }
+            }
+        }
         getOrCreateWebView("core")
         setupBackNavigation()
         captureNotificationIntent(intent)
@@ -239,6 +249,7 @@ class MainActivity : Activity(), NativeBridge.UiActions {
         webViewContainer.visibility = View.VISIBLE
         fabButton.visibility = View.VISIBLE
         setKeepScreenOn("vault_service", VaultCompressService.isRunning)
+        setKeepScreenOn("dup_service", DupScanService.isRunning)
 
         if (!startupHandled) {
             startupHandled = true
@@ -270,7 +281,8 @@ class MainActivity : Activity(), NativeBridge.UiActions {
                 onBackInvokedDispatcher.unregisterOnBackInvokedCallback(backCallback!!)
             }
             VaultCompressService.listener = null
-            if (!VaultCompressService.isRunning) {
+            DupScanService.listener = null
+            if (!VaultCompressService.isRunning && !DupScanService.isRunning) {
                 dbManager.closeAllSync()
             }
             scope.cancel()

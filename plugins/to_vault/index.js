@@ -214,7 +214,7 @@ export async function init(api) {
     });
   }
 
-  async function moveToVaultTrash(paths) {
+  async function moveToVaultTrash(paths, opts = {}) {
     const vaultPaths = (paths || []).filter((p) => isInsideVault(p));
     if (vaultPaths.length === 0) return null;
 
@@ -223,15 +223,17 @@ export async function init(api) {
       return null;
     }
 
-    const previewNames = vaultPaths.slice(0, 5).map((p) => p.split('/').pop()).join('\n')
-      + (vaultPaths.length > 5 ? `\n... и ещё ${vaultPaths.length - 5}` : '');
-    const ok = await api.ui.confirm({
-      title: `Удалить ${vaultPaths.length} ${pluralFiles(vaultPaths.length)} в корзину?`,
-      text: previewNames,
-      okText: 'В корзину',
-      danger: true
-    });
-    if (!ok) return null;
+    if (!opts.skipConfirm) {
+      const previewNames = vaultPaths.slice(0, 5).map((p) => p.split('/').pop()).join('\n')
+        + (vaultPaths.length > 5 ? `\n... и ещё ${vaultPaths.length - 5}` : '');
+      const ok = await api.ui.confirm({
+        title: `Удалить ${vaultPaths.length} ${pluralFiles(vaultPaths.length)} в корзину?`,
+        text: previewNames,
+        okText: 'В корзину',
+        danger: true
+      });
+      if (!ok) return null;
+    }
 
     let tableCols = null;
     try {
@@ -241,11 +243,15 @@ export async function init(api) {
       return null;
     }
 
+    const extraTags = Array.isArray(opts.extraTags) && opts.extraTags.length > 0
+      ? opts.extraTags
+      : ['del'];
     const cleanVault = cfg.vaultDir.replace(/\/+$/, '');
     const cleanTrash = cfg.vaultTrashDir.replace(/\/+$/, '');
     const updStr = formatSqlDate(Date.now());
     const scanPaths = [];
     const movedPaths = [];
+    const movedMap = {};
 
     for (const srcPath of vaultPaths) {
       const rel = srcPath.slice(cleanVault.length).replace(/^\/+/, '');
@@ -261,6 +267,7 @@ export async function init(api) {
       await api.native.call('fs.move', { from: srcPath, to: unique.destPath, overwrite: false });
 
       movedPaths.push(srcPath);
+      movedMap[srcPath] = unique.destPath;
       scanPaths.push(srcPath, unique.destPath);
 
       const pathCands = getPathCandidates(relDir);
@@ -273,7 +280,9 @@ export async function init(api) {
 
       for (const row of res.rows || []) {
         const curTags = String(row.tags || '').split(/\s+/).map((s) => s.trim()).filter(Boolean);
-        if (!curTags.some((t) => t.toLowerCase() === 'del')) curTags.push('del');
+        for (const tag of extraTags) {
+          if (!curTags.some((t) => t.toLowerCase() === tag.toLowerCase())) curTags.push(tag);
+        }
         const nextTags = curTags.join(' ');
         if (tableCols.has('upd_at')) {
           await api.native.call('db.execute', {
@@ -294,8 +303,10 @@ export async function init(api) {
     if (scanPaths.length > 0) {
       await api.native.call('fs.mediaScan', { paths: scanPaths });
     }
-    api.native.call('system.toast', { text: `В корзину перемещено: ${movedPaths.length}` });
-    return { movedCount: movedPaths.length, movedPaths };
+    if (!opts.skipToast) {
+      api.native.call('system.toast', { text: `В корзину перемещено: ${movedPaths.length}` });
+    }
+    return { movedCount: movedPaths.length, movedPaths, movedMap };
   }
 
   function removeBgBar() {

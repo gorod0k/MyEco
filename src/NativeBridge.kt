@@ -200,6 +200,22 @@ class NativeBridge(
             }
             "vault.getServiceState" -> VaultCompressService.getStateJson()
 
+            "dup.startScan" -> {
+                val i = Intent(activity, DupScanService::class.java).apply {
+                    action = DupScanService.ACTION_START
+                }
+                ContextCompat.startForegroundService(activity, i)
+                JSONObject().put("ok", true)
+            }
+            "dup.cancelScan" -> {
+                val i = Intent(activity, DupScanService::class.java).apply {
+                    action = DupScanService.ACTION_CANCEL
+                }
+                activity.startService(i)
+                JSONObject().put("ok", true)
+            }
+            "dup.getState" -> DupScanService.getStateJson()
+
             "media.getExif" -> getExif(params.getString("path"))
             "media.getVideoMeta" -> getVideoMeta(params.getString("path"))
             "media.getAv1Encoders" -> avifHelper.inspectAv1Encoders()
