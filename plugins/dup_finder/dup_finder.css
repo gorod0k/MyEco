@@ -176,3 +176,14 @@
   gap: 8px;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.65);
 }
+
+
+.df-badge-max {
+  display: inline-block;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(34, 197, 94, 0.20);
+  border: 1px solid rgba(34, 197, 94, 0.45);
+  color: #86efac;
+  font-weight: 600;
+}

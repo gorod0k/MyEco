@@ -175,6 +175,41 @@ export async function init(api) {
     }
   }
 
+  function getGroupStats(list) {
+    let maxPixels = 0;
+    let minPixels = Infinity;
+    let maxSize = 0;
+    let minSize = Infinity;
+    for (const x of list) {
+      const px = (Number(x.width) || 0) * (Number(x.height) || 0);
+      const sz = Number(x.size) || 0;
+      if (px > maxPixels) maxPixels = px;
+      if (px < minPixels) minPixels = px;
+      if (sz > maxSize) maxSize = sz;
+      if (sz < minSize) minSize = sz;
+    }
+    return {
+      maxPixels,
+      hasDiffPixels: list.length > 1 && maxPixels > minPixels,
+      maxSize,
+      hasDiffSize: list.length > 1 && maxSize > minSize
+    };
+  }
+
+  function renderMetaHtml(it, stats) {
+    const px = (Number(it.width) || 0) * (Number(it.height) || 0);
+    const sz = Number(it.size) || 0;
+    const resStr = `${it.width}×${it.height}`;
+    const sizeStr = api.format.formatSize(it.size);
+    const resHtml = (stats.hasDiffPixels && px === stats.maxPixels)
+      ? `<span class="df-badge-max">${resStr}</span>`
+      : resStr;
+    const sizeHtml = (stats.hasDiffSize && sz === stats.maxSize)
+      ? `<span class="df-badge-max">${esc(sizeStr)}</span>`
+      : esc(sizeStr);
+    return `${resHtml} · ${esc(it.ext.toUpperCase())} · ${sizeHtml} · ${esc(it.dateTaken)}`;
+  }
+
   function findOriginalForGroup(group, deletedSet) {
     const remaining = (group.items || []).filter((it) => !deletedSet.has(it.path));
     return remaining[0] || null;
@@ -573,6 +608,7 @@ export async function init(api) {
             cmpBox.appendChild(nav);
           }
 
+          const pairStats = getGroupStats(safeA === safeB ? [items[safeA]] : [items[safeA], items[safeB]]);
           [safeA, safeB].forEach((idx, slotPos) => {
             const it = items[idx];
             const isChecked = selectedToDelete.has(it.path);
@@ -583,7 +619,7 @@ export async function init(api) {
               <div class="df-compare-meta">
                 <div style="min-width:0;flex:1">
                   <div style="font-weight:600;word-break:break-all">#${idx + 1} · ${esc(it.name)}</div>
-                  <div style="color:var(--muted);font-size:11px">${it.width}×${it.height} · ${esc(it.ext.toUpperCase())} · ${api.format.formatSize(it.size)} · ${esc(it.dateTaken)}</div>
+                  <div style="color:var(--muted);font-size:11px">${renderMetaHtml(it, pairStats)}</div>
                   <div style="color:var(--muted);font-size:10px;word-break:break-all">${esc(it.dir)}</div>
                 </div>
                 <label style="display:flex;align-items:center;gap:4px;white-space:nowrap;cursor:pointer">
@@ -603,6 +639,7 @@ export async function init(api) {
         }
 
         // Список файлов в группе
+        const groupStats = getGroupStats(items);
         items.forEach((it, idx) => {
           const isChecked = selectedToDelete.has(it.path);
           const row = document.createElement('div');
@@ -611,7 +648,7 @@ export async function init(api) {
             <img class="df-thumb" src="${window.Native.mediaUrl(it.path, 320, `${it.size}_${it.mtime}`)}" loading="lazy">
             <div class="df-item-info">
               <div class="df-item-name">#${idx + 1} · ${esc(it.name)}</div>
-              <div class="df-item-meta">${it.width}×${it.height} · ${esc(it.ext.toUpperCase())} · ${api.format.formatSize(it.size)} · ${esc(it.dateTaken)}</div>
+              <div class="df-item-meta">${renderMetaHtml(it, groupStats)}</div>
               <div class="df-item-path">${esc(it.dir)}</div>
             </div>
             <input type="checkbox" style="width:18px;height:18px;flex-shrink:0" ${isChecked ? 'checked' : ''}>
