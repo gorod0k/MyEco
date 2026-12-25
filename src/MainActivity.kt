@@ -23,6 +23,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowInsetsController
+import android.view.WindowManager
 import android.webkit.ConsoleMessage
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -114,6 +115,7 @@ class MainActivity : Activity(), NativeBridge.UiActions {
     private var lastNativeBackMs = 0L
     private var pendingNotifyEvent: Pair<String, JSONObject>? = null
     private var initialized = false
+    private val keepScreenTags = HashSet<String>()
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
@@ -659,6 +661,17 @@ class MainActivity : Activity(), NativeBridge.UiActions {
         }
     }
 
+    override fun setKeepScreenOn(tag: String, enabled: Boolean) {
+        runOnUiThread {
+            if (enabled) keepScreenTags.add(tag) else keepScreenTags.remove(tag)
+            if (keepScreenTags.isNotEmpty()) {
+                window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            } else {
+                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
+        }
+    }
+
     override fun openWebViewTab(id: String, url: String, hidden: Boolean, darkMode: Boolean) {
         webViewDarkMode[id] = darkMode
         val existed = webViews.containsKey(id)
@@ -1042,6 +1055,10 @@ class MainActivity : Activity(), NativeBridge.UiActions {
     }
 
     override fun reloadAll() {
+        runOnUiThread {
+            keepScreenTags.clear()
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
         scope.launch {
             dbManager.rollbackAll()
             webViews.keys.filter { it != "core" }.toList().forEach { closeWebViewTab(it) }

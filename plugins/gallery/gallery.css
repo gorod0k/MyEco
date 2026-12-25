@@ -397,3 +397,20 @@
   background: var(--bg);
   border-bottom: 1px solid var(--border);
 }
+
+
+.footer-line {
+  max-width: 100%;
+  white-space: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.4;
+}
+.footer-line::-webkit-scrollbar {
+  display: none;
+}
+.footer-line .footer-total-bold {
+  margin-right: 6px;
+}

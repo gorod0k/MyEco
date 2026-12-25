@@ -1171,10 +1171,13 @@ export class BrowserView {
       wrap.appendChild(bar);
     }
 
-    const totalEl = document.createElement('div');
+    const lineEl = document.createElement('div');
+    lineEl.className = 'footer-line';
+
+    const totalEl = document.createElement('span');
     totalEl.className = 'footer-total-bold';
     totalEl.textContent = `Всего: ${total}`;
-    wrap.appendChild(totalEl);
+    lineEl.appendChild(totalEl);
 
     const { getExt } = this.format;
     let dirsCount = 0;
@@ -1196,12 +1199,14 @@ export class BrowserView {
         .forEach(([ext, cnt]) => parts.push(`${ext}: ${cnt}`));
 
       if (parts.length > 0) {
-        const statsEl = document.createElement('div');
+        const statsEl = document.createElement('span');
         statsEl.className = 'footer-stats';
         statsEl.textContent = parts.join(' / ');
-        wrap.appendChild(statsEl);
+        lineEl.appendChild(statsEl);
       }
     }
+
+    wrap.appendChild(lineEl);
 
     return wrap;
   }

@@ -149,6 +149,10 @@ export async function init(api) {
     if (stats) showSummaryModal(stats);
   }
 
+  function setKeepScreenOn(tag, enabled) {
+    api.native.call('system.setKeepScreenOn', { tag, enabled }).catch(() => {});
+  }
+
   function formatProgressCounter(done, total, origBytes, finalBytes) {
     if (origBytes > 0) {
       const pct = Math.round((finalBytes / origBytes) * 100);
@@ -478,6 +482,7 @@ export async function init(api) {
     try {
       const dirEx = await api.native.call('fs.exists', { path: VIDEO_JOBS_DIR });
       if (!dirEx.exists) {
+        setKeepScreenOn('to_vault_video', false);
         if (!inPlaceImagesBusy) removeBgBar();
         return;
       }
@@ -488,6 +493,7 @@ export async function init(api) {
         .sort((a, b) => a.name.localeCompare(b.name));
 
       if (jobDirs.length === 0) {
+        setKeepScreenOn('to_vault_video', false);
         if (!inPlaceImagesBusy) removeBgBar();
         return;
       }
@@ -763,6 +769,7 @@ export async function init(api) {
         }
       }
 
+      setKeepScreenOn('to_vault_video', Boolean(activeDisplay));
       if (!inPlaceImagesBusy) {
         if (activeDisplay) {
           const prog = formatProgressCounter(
@@ -1279,6 +1286,7 @@ export async function init(api) {
   async function runInPlaceImageCompression({ images, baseDir, baseRel, moveOrigToTrash, trashDirDisplay, followUpVideos }) {
     inPlaceImagesBusy = true;
     inPlaceImagesCancel = false;
+    setKeepScreenOn('to_vault_images', true);
 
     let tableCols;
     try {
@@ -1404,6 +1412,7 @@ export async function init(api) {
       }
     } finally {
       inPlaceImagesBusy = false;
+      setKeepScreenOn('to_vault_images', false);
       removeBgBar();
     }
 
@@ -1899,6 +1908,7 @@ export async function init(api) {
     const addedStr = formatSqlDate(Date.now());
 
     if (syncEntries.length > 0) {
+      if (useAvif) setKeepScreenOn('to_vault_transfer', true);
       const spinner = createSpinnerModal(
         useAvif ? 'Кодирование AVIF и перенос...' : 'Перенос файлов...',
         syncEntries.length,
@@ -1988,6 +1998,7 @@ export async function init(api) {
           moved++;
         }
       } finally {
+        setKeepScreenOn('to_vault_transfer', false);
         spinner.close();
         if (scanPaths.length > 0) {
           await api.native.call('fs.mediaScan', { paths: scanPaths });

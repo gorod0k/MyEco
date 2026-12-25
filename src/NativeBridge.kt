@@ -42,6 +42,7 @@ class NativeBridge(
         fun closeWebViewTab(id: String)
         fun setWebViewDarkMode(id: String, enabled: Boolean)
         fun applyFontZoom(zoom: Int)
+        fun setKeepScreenOn(tag: String, enabled: Boolean)
         fun listWebViewTabs(): JSONObject
         fun setMenuItems(items: JSONArray, activeId: String)
         fun setActiveMenuId(activeId: String)
@@ -256,6 +257,12 @@ class NativeBridge(
             }
             "webview.list" -> uiActions.listWebViewTabs()
 
+            "system.setKeepScreenOn" -> {
+                val enabled = params.getBoolean("enabled")
+                val tag = params.optString("tag", "default").ifBlank { "default" }
+                uiActions.setKeepScreenOn(tag, enabled)
+                JSONObject().put("ok", true)
+            }
             "system.setFontZoom" -> {
                 val zoom = params.getInt("zoom").coerceIn(50, 200)
                 val cur = configManager.load()
