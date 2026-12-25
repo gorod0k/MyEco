@@ -13,6 +13,9 @@ import android.media.MediaScannerConnection
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.RelativeSizeSpan
 import androidx.core.app.NotificationCompat
 import androidx.exifinterface.media.ExifInterface
 import kotlinx.coroutines.CoroutineScope
@@ -870,8 +873,8 @@ class VaultCompressService : Service() {
             val fin = summary.optLong("totalFinalBytes", 0L)
             val label = summary.optString("codecLabel", "AVIF")
             val text = if (cnt > 0 && orig > 0) {
-                val pct = ((fin.toDouble() / orig.toDouble()) * 100.0).toInt()
-                "Сжато $label ($cnt): ${formatSize(orig)} > ${formatSize(fin)} / $pct%"
+                val pct = kotlin.math.round((fin.toDouble() / orig.toDouble()) * 100.0).toInt()
+                "Сжато $label ($cnt): ${formatNotifySize(orig)} > ${formatNotifySize(fin)} / $pct%"
             } else {
                 summary.optString("titleText", "Обработка завершена")
             }
@@ -879,8 +882,8 @@ class VaultCompressService : Service() {
                 context = this,
                 id = NOTIFY_DONE_ID,
                 channelId = NotificationHelper.PROGRESS_CHANNEL,
-                title = "To Vault: готово",
-                text = text,
+                title = scaledText("To Vault: готово", 0.86f),
+                text = scaledText(text, 0.86f),
                 ongoing = false,
                 autoCancel = true,
                 onlyAlertOnce = false
@@ -912,8 +915,8 @@ class VaultCompressService : Service() {
 
         return NotificationCompat.Builder(this, NotificationHelper.PROGRESS_CHANNEL)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
-            .setContentTitle(title)
-            .setContentText(text)
+            .setContentTitle(scaledText(title, 0.82f))
+            .setContentText(scaledText(text, 0.90f))
             .setOngoing(true)
             .setAutoCancel(false)
             .setOnlyAlertOnce(true)
@@ -1227,21 +1230,28 @@ class VaultCompressService : Service() {
         }
     }
 
+    private fun scaledText(s: String, scale: Float): CharSequence {
+        if (s.isEmpty()) return s
+        return SpannableString(s).apply {
+            setSpan(RelativeSizeSpan(scale), 0, s.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+    }
+
     private fun formatProgress(done: Int, total: Int, origBytes: Long, finalBytes: Long): String {
         if (origBytes > 0) {
             val pct = kotlin.math.round((finalBytes.toDouble() / origBytes.toDouble()) * 100.0).toInt()
-            return "$done/$total (${formatSize(origBytes)} > ${formatSize(finalBytes)} / $pct%)"
+            return "$done/$total (${formatNotifySize(origBytes)} > ${formatNotifySize(finalBytes)} / $pct%)"
         }
         return "$done/$total"
     }
 
-    private fun formatSize(bytes: Long): String {
+    private fun formatNotifySize(bytes: Long): String {
         val kb = 1024.0
         val mb = kb * 1024.0
         val gb = mb * 1024.0
         return when {
             bytes >= gb -> String.format(Locale.US, "%.1f ГБ", bytes / gb)
-            bytes >= mb -> String.format(Locale.US, "%.1f МБ", bytes / mb)
+            bytes >= mb -> "${kotlin.math.round(bytes / mb).toInt()} МБ"
             bytes >= kb -> "${kotlin.math.round(bytes / kb).toInt()} КБ"
             else -> "$bytes Б"
         }
