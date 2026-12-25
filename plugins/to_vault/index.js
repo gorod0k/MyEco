@@ -6,15 +6,11 @@ const AVIF_CONVERT_EXTS = new Set(['jpg', 'jpeg', 'heic', 'heif', 'bmp', 'png', 
 const VIDEO_EXTS = new Set(['mp4', 'mov', 'mkv', 'm4v', 'avi', '3gp', 'webm', 'mts', 'm2ts', 'ts', 'flv', 'wmv']);
 const DB_ALIAS = 'archivarius';
 
+const PHOTO_JOBS_DIR = '/sdcard/MyEco/tmp/photo_jobs';
 const VIDEO_JOBS_DIR = '/sdcard/MyEco/tmp/video_jobs';
-const AVIF_WORK_DIR = '/sdcard/MyEco/tmp/avif_work';
+const SUMMARIES_DIR = '/sdcard/MyEco/tmp/vault_summaries';
 const TERMUX_PKG = 'com.termux';
-const TERMUX_SERVICE = 'com.termux.app.RunCommandService';
-const TERMUX_BASH = '/data/data/com.termux/files/usr/bin/bash';
-const TERMUX_HOME = '/data/data/com.termux/files/home';
-const TERMUX_WORKER_SCRIPT = `${TERMUX_HOME}/.myeco/vault_video_worker.sh`;
 const TERMUX_PERM = 'com.termux.permission.RUN_COMMAND';
-const VIDEO_NOTIFY_ID = 48102;
 
 const VIDEO_PRESETS = {
   normal: { label: 'Обычный (preset 8, CRF 30)', preset: 8, crf: 30, lp: 4 },
@@ -135,22 +131,15 @@ export async function init(api) {
   let closeCompressModalFn = null;
   let cancelLoadFn = null;
 
-  let pollTimer = null;
-  let pollingBusy = false;
   let bgBarEl = null;
-  let inPlaceImagesBusy = false;
-  let inPlaceImagesCancel = false;
-  const pendingVideoSummaries = [];
+  let bgPollTimer = null;
+  const pendingSummaries = [];
 
-  function flushVideoSummaries() {
-    if (inPlaceImagesBusy || pendingVideoSummaries.length === 0) return;
+  function flushSummaries() {
+    if (pendingSummaries.length === 0) return;
     if (document.querySelector('.tv-overlay, .crop-overlay, .modal-backdrop')) return;
-    const stats = pendingVideoSummaries.shift();
+    const stats = pendingSummaries.shift();
     if (stats) showSummaryModal(stats);
-  }
-
-  function setKeepScreenOn(tag, enabled) {
-    api.native.call('system.setKeepScreenOn', { tag, enabled }).catch(() => {});
   }
 
   function formatProgressCounter(done, total, origBytes, finalBytes) {
@@ -198,7 +187,7 @@ export async function init(api) {
     while (true) {
       const name = idx === 0
         ? (ext ? `${stem}.${ext}` : stem)
-        : (ext ? `${stem}_${idx}.${ext}` : `${stem}_${idx}`);
+        : (ext ? `${stem}_${idx}.${ext}` : `${stem}_$idx`);
       const fullPath = `${targetDir}/${name}`;
       const st = await api.native.call('fs.stat', { path: fullPath });
       if (!st.exists) return { skippedDisk: false, fileName: name, destPath: fullPath, renamed: idx > 0 };
@@ -223,107 +212,6 @@ export async function init(api) {
       sql: `INSERT INTO archivarius (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`,
       params: vals
     });
-  }
-
-  async function updateOrInsertArchiveRow(tableCols, { origName, relPath, finalName, finalSize, mtimeMs, fullPath }) {
-    const pathCands = getPathCandidates(relPath);
-    const placeholders = pathCands.map(() => '?').join(',');
-    const updStr = formatSqlDate(Date.now());
-    const res = await api.native.call('db.query', {
-      alias: DB_ALIAS,
-      sql: `SELECT id FROM archivarius WHERE name = ? AND path IN (${placeholders})`,
-      params: [origName, ...pathCands]
-    });
-
-    const rows = res.rows || [];
-    if (rows.length > 0) {
-      for (const row of rows) {
-        if (tableCols.has('upd_at')) {
-          await api.native.call('db.execute', {
-            alias: DB_ALIAS,
-            sql: 'UPDATE archivarius SET name = ?, size = ?, upd_at = ? WHERE id = ?',
-            params: [finalName, finalSize, updStr, row.id]
-          });
-        } else {
-          await api.native.call('db.execute', {
-            alias: DB_ALIAS,
-            sql: 'UPDATE archivarius SET name = ?, size = ? WHERE id = ?',
-            params: [finalName, finalSize, row.id]
-          });
-        }
-      }
-      return;
-    }
-
-    const { ext } = getStemAndExt(finalName);
-    let exifInfo = null;
-    if (EXIF_EXTS.has(ext)) {
-      try { exifInfo = await api.native.call('media.getExif', { path: fullPath }); } catch (_) {}
-    } else if (VIDEO_EXTS.has(ext)) {
-      try { exifInfo = await api.native.call('media.getVideoMeta', { path: fullPath }); } catch (_) {}
-    }
-    const createdStr =
-      parseExifDateStr(exifInfo?.dateTime) ||
-      parseDateFromFilename(origName) ||
-      formatSqlDate(mtimeMs || Date.now());
-    const changedStr = formatSqlDate(mtimeMs || Date.now());
-    let tagsStr = prepareTags(relPath.replace(/\//g, ' '));
-    if (exifInfo && typeof exifInfo.gpsLat === 'number' && typeof exifInfo.gpsLon === 'number') {
-      const lon = Math.round(exifInfo.gpsLon * 100000) / 100000;
-      const lat = Math.round(exifInfo.gpsLat * 100000) / 100000;
-      if (lon !== 0 || lat !== 0) tagsStr = tagsStr ? `${tagsStr} @gps:(${lon},${lat})` : `@gps:(${lon},${lat})`;
-    }
-    await insertArchiveRow(tableCols, {
-      finalName,
-      relPath,
-      finalSize,
-      createdStr,
-      changedStr,
-      addedStr: updStr,
-      tagsStr
-    });
-  }
-
-  async function addTagToArchiveRow(tableCols, { fileName, relPath, tag }) {
-    if (!tag) return;
-    const pathCands = getPathCandidates(relPath);
-    const placeholders = pathCands.map(() => '?').join(',');
-    const updStr = formatSqlDate(Date.now());
-    const res = await api.native.call('db.query', {
-      alias: DB_ALIAS,
-      sql: `SELECT id, tags FROM archivarius WHERE name = ? AND path IN (${placeholders})`,
-      params: [fileName, ...pathCands]
-    });
-    for (const row of res.rows || []) {
-      const curTags = String(row.tags || '').split(/\s+/).map((s) => s.trim()).filter(Boolean);
-      if (curTags.some((t) => t.toLowerCase() === tag.toLowerCase())) continue;
-      curTags.push(tag);
-      const nextTags = curTags.join(' ');
-      if (tableCols.has('upd_at')) {
-        await api.native.call('db.execute', {
-          alias: DB_ALIAS,
-          sql: 'UPDATE archivarius SET tags = ?, upd_at = ? WHERE id = ?',
-          params: [nextTags, updStr, row.id]
-        });
-      } else {
-        await api.native.call('db.execute', {
-          alias: DB_ALIAS,
-          sql: 'UPDATE archivarius SET tags = ? WHERE id = ?',
-          params: [nextTags, row.id]
-        });
-      }
-    }
-  }
-
-  async function moveOriginalFileToTrash(srcPath, relDirFromVault) {
-    const cleanTrash = cfg.vaultTrashDir.replace(/\/+$/, '');
-    const destDir = relDirFromVault ? `${cleanTrash}/${relDirFromVault}` : cleanTrash;
-    await api.native.call('fs.mkdir', { path: destDir });
-    const origName = srcPath.split('/').pop() || srcPath;
-    const { stem, ext } = getStemAndExt(origName);
-    const unique = await resolveUniqueDest(destDir, stem, ext, null);
-    await api.native.call('fs.move', { from: srcPath, to: unique.destPath, overwrite: false });
-    return unique.destPath;
   }
 
   async function moveToVaultTrash(paths) {
@@ -415,12 +303,28 @@ export async function init(api) {
     bgBarEl = null;
   }
 
-  function renderBgBar({ title, sub, activeJobDir, isCanceling, onCancel }) {
+  function renderVideoBgBar(videoInfo) {
+    if (!videoInfo) {
+      removeBgBar();
+      return;
+    }
     if (!bgBarEl) {
       bgBarEl = document.createElement('div');
       bgBarEl.className = 'tv-bg-bar';
       document.body.appendChild(bgBarEl);
     }
+    const prog = formatProgressCounter(
+      videoInfo.curIdx || 1,
+      videoInfo.total || 1,
+      videoInfo.origBytes || 0,
+      videoInfo.finalBytes || 0
+    );
+    const totalRem = videoInfo.totalRemaining || 0;
+    const qSuffix = totalRem > (videoInfo.total || 0) ? ` · очередь ${totalRem}` : '';
+    const title = `AV1 видео ${prog}${qSuffix}`;
+    const sub = `${videoInfo.curName || 'видео'} · кодирование в Termux`;
+    const isCanceling = Boolean(videoInfo.isCanceling);
+
     bgBarEl.innerHTML = `
       <div class="tv-bg-info">
         <div class="tv-bg-title">${esc(title)}</div>
@@ -429,381 +333,66 @@ export async function init(api) {
       <button class="btn sm danger" id="tv-bg-cancel">${isCanceling ? 'Остановка...' : 'Отмена'}</button>
     `;
     const cancelBtn = bgBarEl.querySelector('#tv-bg-cancel');
-    cancelBtn.disabled = Boolean(isCanceling && !activeJobDir);
+    cancelBtn.disabled = isCanceling;
     cancelBtn.onclick = async () => {
-      if (onCancel) {
-        onCancel(cancelBtn);
-        return;
-      }
-      if (!activeJobDir) return;
-      const flagPath = `${activeJobDir}/cancel.flag`;
-      const ex = await api.native.call('fs.exists', { path: flagPath });
-      if (ex.exists) {
-        const force = await api.ui.confirm({
-          title: 'Задача не отвечает',
-          text: 'Отмена уже запрошена. Убрать зависшую задачу из очереди? (Уже готовые файлы сохранятся в Vault.)',
-          okText: 'Убрать',
-          danger: true
-        });
-        if (force) {
-          await api.native.call('fs.writeText', {
-            path: `${activeJobDir}/job_finished.json`,
-            text: JSON.stringify({ canceled: true, forced: true })
-          });
-          await processVideoJobs();
-        }
-        return;
-      }
       cancelBtn.disabled = true;
       cancelBtn.textContent = 'Остановка...';
-      await api.native.call('fs.writeText', { path: flagPath, text: String(Date.now()) });
-      api.native.call('system.toast', { text: 'Останавливаю кодирование текущего видео...' });
+      await api.native.call('vault.cancelCompressService');
+      api.native.call('system.toast', { text: 'Останавливаю кодирование...' });
     };
   }
 
-  async function updateVideoNotification({ active, title, text }) {
+  async function syncServiceState() {
     try {
-      const perm = await api.native.call('notify.hasPermission');
-      if (!perm.granted) return;
-      await api.native.call('notify.show', {
-        id: VIDEO_NOTIFY_ID,
-        title,
-        text,
-        ongoing: Boolean(active),
-        autoCancel: !active
-      });
+      const state = await api.native.call('vault.getServiceState');
+      if (state.videoActive && state.videoInfo) {
+        renderVideoBgBar(state.videoInfo);
+      } else {
+        removeBgBar();
+      }
+      if (state.running) {
+        scheduleBgPoll(2000);
+      }
     } catch (_) {}
   }
 
-  async function processVideoJobs() {
-    if (pollingBusy) return;
-    pollingBusy = true;
-
-    try {
-      const dirEx = await api.native.call('fs.exists', { path: VIDEO_JOBS_DIR });
-      if (!dirEx.exists) {
-        setKeepScreenOn('to_vault_video', false);
-        if (!inPlaceImagesBusy) removeBgBar();
-        return;
-      }
-
-      const rootList = await api.native.call('fs.listDir', { path: VIDEO_JOBS_DIR });
-      const jobDirs = (rootList.items || [])
-        .filter((i) => i.isDir && !i.name.startsWith('.'))
-        .sort((a, b) => a.name.localeCompare(b.name));
-
-      if (jobDirs.length === 0) {
-        setKeepScreenOn('to_vault_video', false);
-        if (!inPlaceImagesBusy) removeBgBar();
-        return;
-      }
-
-      let tableCols = null;
-      let totalRemainingTasks = 0;
-      let activeDisplay = null;
-      const touchedDirs = new Set();
-
-      for (const jd of jobDirs) {
-        const jobDir = jd.path;
-        const manifestPath = `${jobDir}/manifest.json`;
-        const manEx = await api.native.call('fs.exists', { path: manifestPath });
-        if (!manEx.exists) continue;
-
-        let manifest;
-        try {
-          const mRes = await api.native.call('fs.readText', { path: manifestPath });
-          manifest = JSON.parse(mRes.text);
-        } catch (_) {
-          continue;
-        }
-
-        const tasks = manifest.tasks || [];
-        const listRes = await api.native.call('fs.listDir', { path: jobDir });
-        const fileNames = new Set((listRes.items || []).map((f) => f.name));
-
-        const doneFiles = (listRes.items || [])
-          .filter((f) => !f.isDir && /^done_\d+\.json$/.test(f.name))
-          .sort((a, b) => a.name.localeCompare(b.name));
-
-        for (const df of doneFiles) {
-          let res;
-          try {
-            const txt = await api.native.call('fs.readText', { path: df.path });
-            res = JSON.parse(txt.text);
-          } catch (_) {
-            continue;
-          }
-
-          const task = tasks[res.idx];
-          if (!task) {
-            await api.native.call('fs.delete', { path: df.path, recursive: false });
-            continue;
-          }
-
-          if (!tableCols) tableCols = await openDb();
-          const addedStr = formatSqlDate(Date.now());
-          manifest.movedNames = manifest.movedNames || [];
-          manifest.notes = manifest.notes || [];
-          manifest.skippedDisk = manifest.skippedDisk || 0;
-          manifest.totalOrigBytes = manifest.totalOrigBytes || 0;
-          manifest.totalFinalBytes = manifest.totalFinalBytes || 0;
-
-          let finalName = '';
-          let finalPath = '';
-          let finalSize = task.origSize;
-          let extraTag = '';
-          let skippedDisk = false;
-          let movedOk = false;
-          let renamedName = '';
-          let trashPathUsed = '';
-
-          if (task.inPlace) {
-            if (res.status === 'converted' && res.outPath) {
-              const outSt = await api.native.call('fs.stat', { path: res.outPath });
-              if (outSt.exists && outSt.size > 0) {
-                const srcSt = await api.native.call('fs.stat', { path: task.srcPath });
-                if (srcSt.exists) {
-                  if (task.moveOrigToTrash) {
-                    trashPathUsed = await moveOriginalFileToTrash(task.srcPath, task.relPath);
-                    manifest.trashUsedCount = (manifest.trashUsedCount || 0) + 1;
-                  } else {
-                    await api.native.call('fs.delete', { path: task.srcPath, recursive: false });
-                  }
-                }
-                const unique = await resolveUniqueDest(task.targetDir, task.stem, 'mp4', null);
-                await api.native.call('fs.move', { from: res.outPath, to: unique.destPath, overwrite: false });
-                finalName = unique.fileName;
-                finalPath = unique.destPath;
-                finalSize = outSt.size;
-                if (unique.renamed) renamedName = unique.fileName;
-                movedOk = true;
-
-                await updateOrInsertArchiveRow(tableCols, {
-                  origName: task.origName,
-                  relPath: task.relPath,
-                  finalName,
-                  finalSize,
-                  mtimeMs: task.mtimeMs,
-                  fullPath: finalPath
-                });
-
-                manifest.convertedCount = (manifest.convertedCount || 0) + 1;
-                manifest.totalOrigBytes += task.origSize;
-                manifest.totalFinalBytes += finalSize;
-                manifest.savedBytes = (manifest.savedBytes || 0) + Math.max(0, task.origSize - finalSize);
-                manifest.processedCount = (manifest.processedCount || 0) + 1;
-                manifest.movedNames.push(finalName);
-                if (renamedName) manifest.notes.push(`Переименован: ${renamedName}`);
-
-                const scanArr = [finalPath, task.srcPath];
-                if (trashPathUsed) scanArr.push(trashPathUsed);
-                await api.native.call('fs.mediaScan', { paths: scanArr });
-                touchedDirs.add(task.targetDir);
-              }
-            } else {
-              if (res.status === 'skip_av1') {
-                manifest.notes.push(`Уже в AV1: ${task.origName}`);
-              } else if (res.status === 'skip_ratio') {
-                manifest.notes.push(`AV1 > 90% (оставлен оригинал): ${task.origName}`);
-              } else if (res.status === 'error') {
-                await addTagToArchiveRow(tableCols, { fileName: task.origName, relPath: task.relPath, tag: 'av1_err' });
-                manifest.notes.push(`${res.note || 'Ошибка кодирования'} (оставлен оригинал, тег av1_err): ${task.origName}`);
-              }
-            }
-          } else {
-            if (res.status === 'converted' && res.outPath) {
-              const outSt = await api.native.call('fs.stat', { path: res.outPath });
-              if (outSt.exists && outSt.size > 0) {
-                const unique = await resolveUniqueDest(task.targetDir, task.stem, 'mp4', null);
-                await api.native.call('fs.move', { from: res.outPath, to: unique.destPath, overwrite: false });
-                finalName = unique.fileName;
-                finalPath = unique.destPath;
-                finalSize = outSt.size;
-                if (unique.renamed) renamedName = unique.fileName;
-                movedOk = true;
-              }
-            }
-
-            if (!movedOk) {
-              const srcSt = await api.native.call('fs.stat', { path: task.srcPath });
-              if (srcSt.exists) {
-                const unique = await resolveUniqueDest(task.targetDir, task.stem, task.ext, task.origSize);
-                if (unique.skippedDisk) {
-                  skippedDisk = true;
-                  manifest.skippedDisk++;
-                  manifest.notes.push(`Пропущен (есть на диске с тем же размером): ${unique.fileName}`);
-                } else {
-                  await api.native.call('fs.move', { from: task.srcPath, to: unique.destPath, overwrite: false });
-                  finalName = unique.fileName;
-                  finalPath = unique.destPath;
-                  finalSize = srcSt.size;
-                  if (unique.renamed) renamedName = unique.fileName;
-                  movedOk = true;
-                }
-              }
-              if (res.status === 'error') extraTag = 'av1_err';
-            }
-
-            if (movedOk && !skippedDisk) {
-              let tagsStr = prepareTags(`${task.commonTags} ${task.folderTags} ${task.indivTags} ${extraTag}`);
-              if (task.gpsTag) {
-                tagsStr = tagsStr ? `${tagsStr} ${task.gpsTag}` : task.gpsTag;
-              }
-              await insertArchiveRow(tableCols, {
-                finalName,
-                relPath: task.relPath,
-                finalSize,
-                createdStr: task.createdStr,
-                changedStr: task.changedStr,
-                addedStr,
-                tagsStr
-              });
-
-              if (res.status === 'converted') {
-                try {
-                  await api.native.call('fs.delete', { path: task.srcPath, recursive: false });
-                } catch (_) {}
-                manifest.convertedCount = (manifest.convertedCount || 0) + 1;
-                manifest.totalOrigBytes += task.origSize;
-                manifest.totalFinalBytes += finalSize;
-                manifest.savedBytes = (manifest.savedBytes || 0) + Math.max(0, task.origSize - finalSize);
-                if (renamedName) manifest.notes.push(`Переименован: ${renamedName}`);
-              } else {
-                if (res.status === 'skip_av1') {
-                  manifest.notes.push(`Уже в AV1 (перенесён оригинал): ${task.origName}`);
-                } else if (res.status === 'skip_ratio') {
-                  manifest.notes.push(`AV1 > 90% (перенесён оригинал): ${task.origName}`);
-                } else if (res.status === 'error') {
-                  manifest.notes.push(`${res.note || 'Ошибка кодирования'} (перенесён оригинал, тег av1_err): ${task.origName}`);
-                }
-                if (renamedName) manifest.notes.push(`Переименован при конфликте: ${renamedName}`);
-              }
-
-              await api.native.call('fs.mediaScan', { paths: [finalPath, task.srcPath] });
-              const srcDir = task.srcPath.slice(0, task.srcPath.lastIndexOf('/'));
-              touchedDirs.add(srcDir);
-              touchedDirs.add(task.targetDir);
-              manifest.processedCount = (manifest.processedCount || 0) + 1;
-              manifest.movedNames.push(finalName);
-            }
-          }
-
-          manifest.finishedIndices = Array.from(new Set([...(manifest.finishedIndices || []), res.idx]));
-          await api.native.call('fs.writeText', {
-            path: manifestPath,
-            text: JSON.stringify(manifest)
-          });
-          await api.native.call('fs.delete', { path: df.path, recursive: false });
-        }
-
-        const isJobFinished = fileNames.has('job_finished.json');
-        if (isJobFinished) {
-          let finInfo = {};
-          try {
-            const finTxt = await api.native.call('fs.readText', { path: `${jobDir}/job_finished.json` });
-            finInfo = JSON.parse(finTxt.text);
-          } catch (_) {}
-
-          const doneTotal = manifest.processedCount || 0;
-          const convTotal = manifest.convertedCount || 0;
-          const pct = manifest.totalOrigBytes > 0
-            ? Math.round((manifest.totalFinalBytes / manifest.totalOrigBytes) * 100)
-            : 100;
-          const msg = finInfo.canceled
-            ? `Отменено: обработано ${doneTotal} из ${tasks.length}`
-            : `Видео AV1 готовы: ${convTotal} (${api.format.formatSize(manifest.totalOrigBytes || 0)} > ${api.format.formatSize(manifest.totalFinalBytes || 0)} / ${pct}%)`;
-
-          const notes = [...(manifest.notes || [])];
-          if (finInfo.canceled) {
-            notes.push(`Очередь остановлена (${doneTotal} из ${tasks.length})`);
-          }
-
-          pendingVideoSummaries.push({
-            titleText: manifest.inPlace ? `Сжато видео AV1 (${convTotal})` : undefined,
-            moved: doneTotal,
-            skippedUser: 0,
-            skippedDisk: manifest.skippedDisk || 0,
-            avifCount: convTotal,
-            codecLabel: 'AV1',
-            totalOrigBytes: manifest.totalOrigBytes || 0,
-            totalFinalBytes: manifest.totalFinalBytes || 0,
-            relPath: manifest.baseRelPath ?? (tasks[0]?.relPath || ''),
-            movedNames: manifest.movedNames || [],
-            trashDir: (manifest.trashUsedCount > 0 ? manifest.trashDirDisplay : ''),
-            notes
-          });
-
-          await updateVideoNotification({ active: false, title: 'To Vault: готово', text: msg });
-          await api.native.call('fs.delete', { path: jobDir, recursive: true });
-        } else {
-          const left = tasks.length - (manifest.finishedIndices?.length || 0);
-          totalRemainingTasks += Math.max(1, left);
-
-          if (!activeDisplay) {
-            let statusObj = null;
-            if (fileNames.has('status.json')) {
-              try {
-                const stTxt = await api.native.call('fs.readText', { path: `${jobDir}/status.json` });
-                statusObj = JSON.parse(stTxt.text);
-              } catch (_) {}
-            }
-            const curIdx = statusObj?.index ? statusObj.index : ((manifest.finishedIndices?.length || 0) + 1);
-            const curName = statusObj?.name || tasks[0]?.origName || 'видео';
-            activeDisplay = {
-              jobDir,
-              curIdx,
-              total: tasks.length,
-              curName,
-              origBytes: manifest.totalOrigBytes || 0,
-              finalBytes: manifest.totalFinalBytes || 0,
-              isCanceling: fileNames.has('cancel.flag')
-            };
-          }
-        }
-      }
-
-      if (touchedDirs.size > 0) {
-        const st = api.store.get();
-        if (st.currentPath && touchedDirs.has(st.currentPath) && (!st.selectedPaths || st.selectedPaths.length === 0)) {
-          await api.browser.loadDir(st.currentPath);
-        }
-      }
-
-      setKeepScreenOn('to_vault_video', Boolean(activeDisplay));
-      if (!inPlaceImagesBusy) {
-        if (activeDisplay) {
-          const prog = formatProgressCounter(
-            activeDisplay.curIdx,
-            activeDisplay.total,
-            activeDisplay.origBytes,
-            activeDisplay.finalBytes
-          );
-          const qSuffix = totalRemainingTasks > activeDisplay.total ? ` · очередь ${totalRemainingTasks}` : '';
-          const title = `AV1 видео ${prog}${qSuffix}`;
-          const sub = `${activeDisplay.curName} · кодирование в Termux`;
-          renderBgBar({ title, sub, activeJobDir: activeDisplay.jobDir, isCanceling: activeDisplay.isCanceling });
-          schedulePoll();
-        } else {
-          removeBgBar();
-        }
-      } else if (activeDisplay) {
-        schedulePoll();
-      }
-      flushVideoSummaries();
-    } catch (err) {
-      console.warn('Video queue poll error:', err);
-      schedulePoll(4000);
-    } finally {
-      pollingBusy = false;
-    }
+  function scheduleBgPoll(ms = 2000) {
+    if (bgPollTimer) clearTimeout(bgPollTimer);
+    bgPollTimer = setTimeout(() => {
+      bgPollTimer = null;
+      syncServiceState();
+    }, ms);
   }
 
-  function schedulePoll(ms = 2000) {
-    if (pollTimer) clearTimeout(pollTimer);
-    pollTimer = setTimeout(() => {
-      pollTimer = null;
-      processVideoJobs();
-    }, ms);
+  async function consumePendingSummaries() {
+    try {
+      const ex = await api.native.call('fs.exists', { path: SUMMARIES_DIR });
+      if (!ex.exists) return;
+      const list = await api.native.call('fs.listDir', { path: SUMMARIES_DIR });
+      const files = (list.items || [])
+        .filter((f) => !f.isDir && f.name.endsWith('.json'))
+        .sort((a, b) => a.name.localeCompare(b.name));
+      for (const f of files) {
+        try {
+          const txt = await api.native.call('fs.readText', { path: f.path });
+          const summary = JSON.parse(txt.text);
+          pendingSummaries.push(summary);
+        } catch (_) {}
+        try {
+          await api.native.call('fs.delete', { path: f.path, recursive: false });
+        } catch (_) {}
+      }
+      flushSummaries();
+    } catch (_) {}
+  }
+
+  async function ensureNotifyPermission() {
+    try {
+      const perm = await api.native.call('notify.hasPermission');
+      if (!perm.granted) {
+        await api.native.call('notify.requestPermission');
+      }
+    } catch (_) {}
   }
 
   async function ensureTermuxReady() {
@@ -816,26 +405,6 @@ export async function init(api) {
       await api.native.call('intent.requestPermission', { permission: TERMUX_PERM, requestCode: 1003 });
       throw new Error('Выдайте разрешение на запуск команд Termux и повторите');
     }
-  }
-
-  async function triggerTermuxWorker() {
-    await api.native.call('intent.start', {
-      mode: 'foregroundService',
-      action: 'com.termux.RUN_COMMAND',
-      packageName: TERMUX_PKG,
-      component: {
-        packageName: TERMUX_PKG,
-        className: TERMUX_SERVICE
-      },
-      extras: {
-        'com.termux.RUN_COMMAND_PATH': TERMUX_BASH,
-        'com.termux.RUN_COMMAND_WORKDIR': TERMUX_HOME,
-        'com.termux.RUN_COMMAND_BACKGROUND': true
-      },
-      stringArrayExtras: {
-        'com.termux.RUN_COMMAND_ARGUMENTS': [TERMUX_WORKER_SCRIPT]
-      }
-    });
   }
 
   api.vault = {
@@ -1046,6 +615,116 @@ export async function init(api) {
     return { images, videos, skippedCount, imgBytes, vidBytes };
   }
 
+  function buildInPlaceVideoPayload({ videos, baseRel, moveOrigToTrash, trashDirDisplay }) {
+    const presetSpec = VIDEO_PRESETS[cfg.videoPreset] || VIDEO_PRESETS.normal;
+    const tasks = videos.map((f, idx) => {
+      const targetDir = f.path.slice(0, f.path.lastIndexOf('/'));
+      const relPath = getRelDirFromVault(targetDir);
+      const { stem, ext } = getStemAndExt(f.name);
+      return {
+        idx,
+        inPlace: true,
+        moveOrigToTrash,
+        srcPath: f.path,
+        origName: f.name,
+        targetDir,
+        relPath,
+        stem,
+        ext,
+        origSize: Number(f.size) || 0,
+        mtimeMs: Number(f.mtime) || Date.now()
+      };
+    });
+    const tsvLines = tasks.map((t) => [
+      t.idx,
+      sanitizeTsvField(t.srcPath),
+      presetSpec.preset,
+      presetSpec.crf,
+      presetSpec.lp,
+      '0.90',
+      cfg.videoAudioCodec
+    ].join('\t'));
+    return {
+      inPlace: true,
+      dbPath: cfg.dbPath,
+      vaultDir: cfg.vaultDir,
+      vaultTrashDir: cfg.vaultTrashDir,
+      baseRelPath: baseRel,
+      trashDirDisplay,
+      tasks,
+      tsvText: tsvLines.join('\n') + '\n'
+    };
+  }
+
+  async function startNativePhotoJob({
+    tasks,
+    inPlace,
+    useAvif,
+    moveOrigToTrash,
+    baseDir,
+    baseRelPath,
+    trashDirDisplay,
+    skippedUser = 0,
+    followUpVideosPayload = null
+  }) {
+    await ensureNotifyPermission();
+    const jobId = `pjob_${Date.now()}`;
+    const jobDir = `${PHOTO_JOBS_DIR}/${jobId}`;
+    await api.native.call('fs.mkdir', { path: jobDir });
+    const manifest = {
+      jobId,
+      inPlace,
+      useAvif,
+      quality: cfg.avifQuality,
+      maxRatio: 0.90,
+      dbPath: cfg.dbPath,
+      vaultDir: cfg.vaultDir,
+      vaultTrashDir: cfg.vaultTrashDir,
+      moveOrigToTrash,
+      baseDir,
+      baseRelPath,
+      trashDirDisplay,
+      skippedUser,
+      tasks
+    };
+    if (followUpVideosPayload) {
+      manifest.followUpVideos = followUpVideosPayload;
+    }
+    await api.native.call('fs.writeText', {
+      path: `${jobDir}/manifest.json`,
+      text: JSON.stringify(manifest)
+    });
+    await api.native.call('vault.startCompressService');
+  }
+
+  async function startNativeVideoJob(payload) {
+    await ensureNotifyPermission();
+    await ensureTermuxReady();
+    const jobId = `job_${Date.now()}`;
+    const jobDir = `${VIDEO_JOBS_DIR}/${jobId}`;
+    await api.native.call('fs.mkdir', { path: jobDir });
+    await api.native.call('fs.writeText', {
+      path: `${jobDir}/manifest.json`,
+      text: JSON.stringify({
+        jobId,
+        createdAt: Date.now(),
+        inPlace: payload.inPlace,
+        dbPath: cfg.dbPath,
+        vaultDir: cfg.vaultDir,
+        vaultTrashDir: cfg.vaultTrashDir,
+        baseRelPath: payload.baseRelPath,
+        trashDirDisplay: payload.trashDirDisplay,
+        tasks: payload.tasks
+      })
+    });
+    await api.native.call('fs.writeText', {
+      path: `${jobDir}/tasks.tsv`,
+      text: payload.tsvText
+    });
+    await api.native.call('vault.startCompressService');
+    await syncServiceState();
+  }
+
   async function openVaultCompressModal({ mode, paths = [], baseDir }) {
     closeCompressModalFn?.();
     if (!isInsideVault(baseDir)) {
@@ -1053,7 +732,6 @@ export async function init(api) {
       return;
     }
 
-    const cleanVault = cfg.vaultDir.replace(/\/+$/, '');
     const baseRel = getRelDirFromVault(baseDir);
 
     const backdrop = document.createElement('div');
@@ -1111,6 +789,7 @@ export async function init(api) {
     const close = () => {
       backdrop.remove();
       closeCompressModalFn = null;
+      flushSummaries();
     };
     closeCompressModalFn = close;
     card.querySelector('#tvc-close').onclick = close;
@@ -1181,10 +860,6 @@ export async function init(api) {
       const videosToRun = doVidCb.checked ? scanData.videos : [];
       const moveOrigToTrash = trashCb.checked;
 
-      if (imagesToRun.length > 0 && inPlaceImagesBusy) {
-        api.native.call('system.toast', { text: 'Сжатие фото уже выполняется' });
-        return;
-      }
       if (videosToRun.length > 0) {
         try {
           await ensureTermuxReady();
@@ -1200,258 +875,42 @@ export async function init(api) {
       const cleanTrash = cfg.vaultTrashDir.replace(/\/+$/, '');
       const trashDirDisplay = baseRel ? `${cleanTrash}/${baseRel}` : cleanTrash;
 
-      if (imagesToRun.length > 0) {
-        await runInPlaceImageCompression({
-          images: imagesToRun,
-          baseDir,
-          baseRel,
-          moveOrigToTrash,
-          trashDirDisplay,
-          followUpVideos: videosToRun
-        });
-      } else if (videosToRun.length > 0) {
-        await enqueueInPlaceVideoJob({
-          videos: videosToRun,
-          baseRel,
-          moveOrigToTrash,
-          trashDirDisplay
-        });
-        api.native.call('system.toast', { text: `Видео в очереди AV1: ${videosToRun.length}` });
+      try {
+        const videoPayload = videosToRun.length > 0
+          ? buildInPlaceVideoPayload({ videos: videosToRun, baseRel, moveOrigToTrash, trashDirDisplay })
+          : null;
+
+        if (imagesToRun.length > 0) {
+          const photoTasks = imagesToRun.map((f) => {
+            const { stem, ext } = getStemAndExt(f.name);
+            return {
+              srcPath: f.path,
+              origName: f.name,
+              stem,
+              ext,
+              origSize: Number(f.size) || 0,
+              mtimeMs: Number(f.mtime) || Date.now()
+            };
+          });
+          await startNativePhotoJob({
+            tasks: photoTasks,
+            inPlace: true,
+            useAvif: true,
+            moveOrigToTrash,
+            baseDir,
+            baseRelPath: baseRel,
+            trashDirDisplay,
+            followUpVideosPayload: videoPayload
+          });
+          api.native.call('system.toast', { text: `Запущено в фоне: фото ${imagesToRun.length}${videosToRun.length ? `, видео ${videosToRun.length}` : ''} (прогресс в шторке)` });
+        } else if (videoPayload) {
+          await startNativeVideoJob(videoPayload);
+          api.native.call('system.toast', { text: `Видео в очереди AV1: ${videosToRun.length}` });
+        }
+      } catch (err) {
+        api.native.call('system.toast', { text: 'Ошибка запуска: ' + err.message });
       }
     };
-  }
-
-  async function enqueueInPlaceVideoJob({ videos, baseRel, moveOrigToTrash, trashDirDisplay }) {
-    await ensureTermuxReady();
-    const presetSpec = VIDEO_PRESETS[cfg.videoPreset] || VIDEO_PRESETS.normal;
-    const jobId = `job_${Date.now()}`;
-    const jobDir = `${VIDEO_JOBS_DIR}/${jobId}`;
-    await api.native.call('fs.mkdir', { path: jobDir });
-
-    const tasks = videos.map((f, idx) => {
-      const targetDir = f.path.slice(0, f.path.lastIndexOf('/'));
-      const relPath = getRelDirFromVault(targetDir);
-      const { stem, ext } = getStemAndExt(f.name);
-      return {
-        idx,
-        inPlace: true,
-        moveOrigToTrash,
-        srcPath: f.path,
-        origName: f.name,
-        targetDir,
-        relPath,
-        stem,
-        ext,
-        origSize: Number(f.size) || 0,
-        mtimeMs: Number(f.mtime) || Date.now()
-      };
-    });
-
-    const tsvLines = tasks.map((t) => [
-      t.idx,
-      sanitizeTsvField(t.srcPath),
-      presetSpec.preset,
-      presetSpec.crf,
-      presetSpec.lp,
-      '0.90',
-      cfg.videoAudioCodec
-    ].join('\t'));
-
-    await api.native.call('fs.writeText', {
-      path: `${jobDir}/manifest.json`,
-      text: JSON.stringify({
-        jobId,
-        createdAt: Date.now(),
-        inPlace: true,
-        baseRelPath: baseRel,
-        trashDirDisplay,
-        tasks
-      })
-    });
-    await api.native.call('fs.writeText', {
-      path: `${jobDir}/tasks.tsv`,
-      text: tsvLines.join('\n') + '\n'
-    });
-
-    await triggerTermuxWorker();
-    await updateVideoNotification({
-      active: true,
-      title: 'To Vault: сжатие видео AV1',
-      text: `В очереди: ${tasks.length} ${pluralFiles(tasks.length)}`
-    });
-    await processVideoJobs();
-    return tasks.length;
-  }
-
-  async function runInPlaceImageCompression({ images, baseDir, baseRel, moveOrigToTrash, trashDirDisplay, followUpVideos }) {
-    inPlaceImagesBusy = true;
-    inPlaceImagesCancel = false;
-    setKeepScreenOn('to_vault_images', true);
-
-    let tableCols;
-    try {
-      tableCols = await openDb();
-      await api.native.call('fs.mkdir', { path: AVIF_WORK_DIR });
-    } catch (err) {
-      inPlaceImagesBusy = false;
-      api.native.call('system.toast', { text: err.message });
-      return;
-    }
-
-    let avifCount = 0;
-    let totalOrigBytes = 0;
-    let totalFinalBytes = 0;
-    let trashUsedCount = 0;
-    const movedNames = [];
-    const notes = [];
-    const touchedDirs = new Set();
-    const total = images.length;
-
-    renderBgBar({
-      title: `to AVIF ${formatProgressCounter(0, total, 0, 0)}`,
-      sub: images[0]?.name || '',
-      isCanceling: false,
-      onCancel: (btn) => {
-        inPlaceImagesCancel = true;
-        btn.disabled = true;
-        btn.textContent = 'Остановка...';
-      }
-    });
-
-    try {
-      for (let i = 0; i < total; i++) {
-        if (inPlaceImagesCancel) {
-          notes.push(`Остановлено пользователем (${i} из ${total})`);
-          break;
-        }
-
-        const f = images[i];
-        const progTitle = `to AVIF ${formatProgressCounter(i, total, totalOrigBytes, totalFinalBytes)}`;
-        renderBgBar({
-          title: progTitle,
-          sub: f.name,
-          isCanceling: inPlaceImagesCancel,
-          onCancel: (btn) => {
-            inPlaceImagesCancel = true;
-            btn.disabled = true;
-            btn.textContent = 'Остановка...';
-          }
-        });
-
-        const itemDir = f.path.slice(0, f.path.lastIndexOf('/'));
-        const relDir = getRelDirFromVault(itemDir);
-        const { stem } = getStemAndExt(f.name);
-        const tmpAvif = `${AVIF_WORK_DIR}/tmp_${Date.now()}_${i}.avif`;
-
-        const conv = await api.native.call('media.convertToAvif', {
-          srcPath: f.path,
-          destPath: tmpAvif,
-          quality: cfg.avifQuality,
-          maxRatio: 0.90
-        });
-
-        if (conv.converted) {
-          let trashPathUsed = '';
-          if (moveOrigToTrash) {
-            trashPathUsed = await moveOriginalFileToTrash(f.path, relDir);
-            trashUsedCount++;
-          } else {
-            await api.native.call('fs.delete', { path: f.path, recursive: false });
-          }
-
-          const uniqueDest = await resolveUniqueDest(itemDir, stem, 'avif', null);
-          await api.native.call('fs.move', { from: conv.destPath, to: uniqueDest.destPath, overwrite: false });
-
-          await updateOrInsertArchiveRow(tableCols, {
-            origName: f.name,
-            relPath: relDir,
-            finalName: uniqueDest.fileName,
-            finalSize: conv.avifSize,
-            mtimeMs: f.mtime,
-            fullPath: uniqueDest.destPath
-          });
-
-          const scanArr = [uniqueDest.destPath, f.path];
-          if (trashPathUsed) scanArr.push(trashPathUsed);
-          await api.native.call('fs.mediaScan', { paths: scanArr });
-
-          touchedDirs.add(itemDir);
-          avifCount++;
-          totalOrigBytes += (Number(f.size) || conv.origSize || 0);
-          totalFinalBytes += (Number(conv.avifSize) || 0);
-          movedNames.push(uniqueDest.fileName);
-          if (uniqueDest.renamed) notes.push(`Переименован: ${uniqueDest.fileName}`);
-        } else {
-          try { await api.native.call('fs.delete', { path: tmpAvif, recursive: false }); } catch (_) {}
-          if (conv.reason === 'limit') {
-            await addTagToArchiveRow(tableCols, { fileName: f.name, relPath: relDir, tag: conv.tag || 'avif_limit' });
-            notes.push(`Лимит AVIF (тег avif_limit): ${f.name}`);
-          } else if (conv.reason === 'ratio') {
-            notes.push(`AVIF > 90% (оставлен оригинал): ${f.name}`);
-          } else if (conv.reason === 'animated') {
-            notes.push(`Анимация (оставлен оригинал): ${f.name}`);
-          } else if (conv.error) {
-            notes.push(`${conv.error}: ${f.name}`);
-          }
-        }
-
-        renderBgBar({
-          title: `to AVIF ${formatProgressCounter(i + 1, total, totalOrigBytes, totalFinalBytes)}`,
-          sub: f.name,
-          isCanceling: inPlaceImagesCancel,
-          onCancel: (btn) => {
-            inPlaceImagesCancel = true;
-            btn.disabled = true;
-            btn.textContent = 'Остановка...';
-          }
-        });
-
-        if (!inPlaceImagesCancel && i + 1 < total) {
-          await new Promise((r) => setTimeout(r, 250));
-        }
-      }
-    } finally {
-      inPlaceImagesBusy = false;
-      setKeepScreenOn('to_vault_images', false);
-      removeBgBar();
-    }
-
-    if (touchedDirs.size > 0) {
-      const curPath = api.store.get().currentPath;
-      if (curPath && (touchedDirs.has(curPath) || curPath === baseDir)) {
-        await api.browser.loadDir(curPath);
-      }
-    }
-
-    if (!inPlaceImagesCancel && followUpVideos && followUpVideos.length > 0) {
-      try {
-        await enqueueInPlaceVideoJob({
-          videos: followUpVideos,
-          baseRel,
-          moveOrigToTrash,
-          trashDirDisplay
-        });
-        notes.push(`Видео отправлено в фоновую очередь AV1: ${followUpVideos.length}`);
-      } catch (err) {
-        notes.push(`Видео не запущено: ${err.message}`);
-      }
-    }
-
-    showSummaryModal({
-      titleText: `Сжато в AVIF (${avifCount})`,
-      moved: avifCount,
-      skippedUser: 0,
-      skippedDisk: 0,
-      avifCount,
-      codecLabel: 'AVIF',
-      totalOrigBytes,
-      totalFinalBytes,
-      relPath: baseRel,
-      movedNames,
-      trashDir: trashUsedCount > 0 ? trashDirDisplay : '',
-      notes
-    });
-    await processVideoJobs();
   }
 
   async function openVaultForm(paths) {
@@ -1776,7 +1235,7 @@ export async function init(api) {
     const close = () => {
       overlay.remove();
       closeOverlayFn = null;
-      flushVideoSummaries();
+      flushSummaries();
     };
     closeOverlayFn = close;
     header.querySelector('#tv-close').onclick = close;
@@ -1814,14 +1273,12 @@ export async function init(api) {
           useVideoAv1
         });
         close();
-        if (stats.immediateCount > 0) {
+        if (stats.showModalNow) {
           showSummaryModal(stats);
-        } else if (stats.queuedVideos > 0) {
-          api.native.call('system.toast', { text: `Видео отправлено в фоновую очередь: ${stats.queuedVideos}` });
         }
         api.browser.clearSelection();
         const curPath = api.store.get().currentPath;
-        if (curPath && stats.immediateCount > 0) await api.browser.loadDir(curPath);
+        if (curPath && stats.showModalNow) await api.browser.loadDir(curPath);
       } catch (err) {
         api.native.call('system.toast', { text: 'Ошибка переноса: ' + err.message });
         updateSubmitBtn();
@@ -1829,14 +1286,8 @@ export async function init(api) {
     };
   }
 
-  async function enqueueVideoJob({ videoEntries, targetDir, relPath, commonTags }) {
-    await ensureTermuxReady();
-
+  function buildTransferVideoPayload({ videoEntries, targetDir, relPath, commonTags }) {
     const presetSpec = VIDEO_PRESETS[cfg.videoPreset] || VIDEO_PRESETS.normal;
-    const jobId = `job_${Date.now()}`;
-    const jobDir = `${VIDEO_JOBS_DIR}/${jobId}`;
-    await api.native.call('fs.mkdir', { path: jobDir });
-
     const folderTags = relPath.replace(/\//g, ' ');
     const tasks = videoEntries.map((entry, idx) => ({
       idx,
@@ -1856,7 +1307,6 @@ export async function init(api) {
       indivTags: entry.indivTags || '',
       gpsTag: entry.gpsTag || ''
     }));
-
     const tsvLines = tasks.map((t) => [
       t.idx,
       sanitizeTsvField(t.srcPath),
@@ -1866,139 +1316,105 @@ export async function init(api) {
       '0.90',
       cfg.videoAudioCodec
     ].join('\t'));
-
-    await api.native.call('fs.writeText', {
-      path: `${jobDir}/manifest.json`,
-      text: JSON.stringify({ jobId, createdAt: Date.now(), inPlace: false, tasks })
-    });
-    await api.native.call('fs.writeText', {
-      path: `${jobDir}/tasks.tsv`,
-      text: tsvLines.join('\n') + '\n'
-    });
-
-    await triggerTermuxWorker();
-    await updateVideoNotification({
-      active: true,
-      title: 'To Vault: сжатие видео AV1',
-      text: `В очереди: ${tasks.length} ${pluralFiles(tasks.length)}`
-    });
-    await processVideoJobs();
-    return tasks.length;
+    return {
+      inPlace: false,
+      baseRelPath: relPath,
+      trashDirDisplay: '',
+      tasks,
+      tsvText: tsvLines.join('\n') + '\n'
+    };
   }
 
   async function executeTransfer({ entries, targetDir, relPath, commonTags, tableCols, useAvif, useVideoAv1 }) {
     const activeEntries = entries.filter((e) => !e.skipSelected);
     const videoEntries = useVideoAv1 ? activeEntries.filter((e) => VIDEO_EXTS.has(e.ext)) : [];
     const syncEntries = useVideoAv1 ? activeEntries.filter((e) => !VIDEO_EXTS.has(e.ext)) : activeEntries;
+    const skippedUser = entries.length - activeEntries.length;
 
     if (videoEntries.length > 0) {
       await ensureTermuxReady();
     }
 
+    const hasAvifWork = useAvif && syncEntries.some((e) => AVIF_CONVERT_EXTS.has(e.ext));
+    const folderTags = relPath.replace(/\//g, ' ');
+
+    if (hasAvifWork) {
+      const photoTasks = syncEntries.map((entry) => ({
+        srcPath: entry.srcPath,
+        origName: entry.origName,
+        targetDir,
+        relPath,
+        stem: (entry.editStem || '').trim() || getStemAndExt(entry.origName).stem,
+        ext: entry.ext,
+        origSize: entry.size,
+        mtimeMs: entry.mtimeMs || Date.now(),
+        createdStr: entry.createdStr,
+        changedStr: entry.changedStr,
+        commonTags,
+        folderTags,
+        indivTags: entry.indivTags || '',
+        gpsTag: entry.gpsTag || ''
+      }));
+      const followUpVideos = videoEntries.length > 0
+        ? buildTransferVideoPayload({ videoEntries, targetDir, relPath, commonTags })
+        : null;
+
+      await startNativePhotoJob({
+        tasks: photoTasks,
+        inPlace: false,
+        useAvif: true,
+        moveOrigToTrash: false,
+        baseDir: targetDir,
+        baseRelPath: relPath,
+        trashDirDisplay: '',
+        skippedUser,
+        followUpVideosPayload: followUpVideos
+      });
+      api.native.call('system.toast', { text: `Перенос в фоне запущен (прогресс в шторке)` });
+      return { showModalNow: false };
+    }
+
     let moved = 0;
-    let skippedUser = entries.length - activeEntries.length;
     let skippedDisk = 0;
-    let avifCount = 0;
-    let totalOrigBytes = 0;
-    let totalFinalBytes = 0;
     const movedNames = [];
     const notes = [];
     const scanPaths = [];
-    const folderTags = relPath.replace(/\//g, ' ');
     const addedStr = formatSqlDate(Date.now());
 
     if (syncEntries.length > 0) {
-      if (useAvif) setKeepScreenOn('to_vault_transfer', true);
-      const spinner = createSpinnerModal(
-        useAvif ? 'Кодирование AVIF и перенос...' : 'Перенос файлов...',
-        syncEntries.length,
-        null
-      );
-
+      const spinner = createSpinnerModal('Перенос файлов...', syncEntries.length, null);
       try {
         for (let i = 0; i < syncEntries.length; i++) {
           const entry = syncEntries[i];
           spinner.setCounter(`${i + 1} / ${syncEntries.length}`);
-
           const stem = (entry.editStem || '').trim() || getStemAndExt(entry.origName).stem;
-          let finalName = '';
-          let finalPath = '';
-          let finalSize = entry.size;
-          let extraAutoTag = '';
-          let wasConverted = false;
-
-          if (useAvif && AVIF_CONVERT_EXTS.has(entry.ext)) {
-            const avifTarget = await resolveUniqueDest(targetDir, stem, 'avif', null);
-            const conv = await api.native.call('media.convertToAvif', {
-              srcPath: entry.srcPath,
-              destPath: avifTarget.destPath,
-              quality: cfg.avifQuality,
-              maxRatio: 0.90
-            });
-
-            if (conv.converted) {
-              wasConverted = true;
-              avifCount++;
-              finalName = avifTarget.fileName;
-              finalPath = conv.destPath;
-              finalSize = conv.avifSize;
-              totalOrigBytes += entry.size;
-              totalFinalBytes += finalSize;
-              if (avifTarget.renamed) notes.push(`Переименован: ${finalName}`);
-            } else {
-              if (conv.reason === 'limit') {
-                extraAutoTag = conv.tag || 'avif_limit';
-                notes.push(`Лимит AVIF (перенесён оригинал, тег ${extraAutoTag}): ${entry.origName}`);
-              } else if (conv.reason === 'ratio') {
-                notes.push(`AVIF > 90% (перенесён оригинал): ${entry.origName}`);
-              } else if (conv.reason === 'animated') {
-                notes.push(`Анимация (перенесён оригинал): ${entry.origName}`);
-              } else if (conv.error) {
-                notes.push(`${conv.error} (перенесён оригинал): ${entry.origName}`);
-              }
-            }
+          const origTarget = await resolveUniqueDest(targetDir, stem, entry.ext, entry.size);
+          if (origTarget.skippedDisk) {
+            skippedDisk++;
+            notes.push(`Пропущен (есть на диске с тем же размером): ${origTarget.fileName}`);
+            continue;
           }
+          if (origTarget.renamed) notes.push(`Переименован при конфликте: ${origTarget.fileName}`);
 
-          if (!wasConverted) {
-            const origTarget = await resolveUniqueDest(targetDir, stem, entry.ext, entry.size);
-            if (origTarget.skippedDisk) {
-              skippedDisk++;
-              notes.push(`Пропущен (есть на диске с тем же размером): ${origTarget.fileName}`);
-              continue;
-            }
-            if (origTarget.renamed) notes.push(`Переименован при конфликте: ${origTarget.fileName}`);
-
-            await api.native.call('fs.move', { from: entry.srcPath, to: origTarget.destPath, overwrite: false });
-            finalName = origTarget.fileName;
-            finalPath = origTarget.destPath;
-            finalSize = entry.size;
-          }
-
-          let tagsStr = prepareTags(`${commonTags} ${folderTags} ${entry.indivTags} ${extraAutoTag}`);
-          if (entry.gpsTag) {
-            tagsStr = tagsStr ? `${tagsStr} ${entry.gpsTag}` : entry.gpsTag;
-          }
+          await api.native.call('fs.move', { from: entry.srcPath, to: origTarget.destPath, overwrite: false });
+          let tagsStr = prepareTags(`${commonTags} ${folderTags} ${entry.indivTags}`);
+          if (entry.gpsTag) tagsStr = tagsStr ? `${tagsStr} ${entry.gpsTag}` : entry.gpsTag;
 
           await insertArchiveRow(tableCols, {
-            finalName,
+            finalName: origTarget.fileName,
             relPath,
-            finalSize,
+            finalSize: entry.size,
             createdStr: entry.createdStr,
             changedStr: entry.changedStr,
             addedStr,
             tagsStr
           });
 
-          if (wasConverted) {
-            await api.native.call('fs.delete', { path: entry.srcPath, recursive: false });
-          }
-
-          scanPaths.push(finalPath, entry.srcPath);
-          movedNames.push(finalName);
+          scanPaths.push(origTarget.destPath, entry.srcPath);
+          movedNames.push(origTarget.fileName);
           moved++;
         }
       } finally {
-        setKeepScreenOn('to_vault_transfer', false);
         spinner.close();
         if (scanPaths.length > 0) {
           await api.native.call('fs.mediaScan', { paths: scanPaths });
@@ -2006,22 +1422,21 @@ export async function init(api) {
       }
     }
 
-    let queuedVideos = 0;
     if (videoEntries.length > 0) {
-      queuedVideos = await enqueueVideoJob({ videoEntries, targetDir, relPath, commonTags });
-      notes.push(`В фоновую очередь сжатия видео (AV1) добавлено: ${queuedVideos}`);
+      const vPayload = buildTransferVideoPayload({ videoEntries, targetDir, relPath, commonTags });
+      await startNativeVideoJob(vPayload);
+      notes.push(`В фоновую очередь сжатия видео (AV1) добавлено: ${videoEntries.length}`);
     }
 
     return {
-      immediateCount: syncEntries.length,
-      queuedVideos,
+      showModalNow: syncEntries.length > 0,
       moved,
       skippedUser,
       skippedDisk,
-      avifCount,
+      avifCount: 0,
       codecLabel: 'AVIF',
-      totalOrigBytes,
-      totalFinalBytes,
+      totalOrigBytes: 0,
+      totalFinalBytes: 0,
       relPath,
       movedNames,
       notes
@@ -2092,7 +1507,7 @@ export async function init(api) {
     const close = () => {
       backdrop.remove();
       closeSummaryFn = null;
-      flushVideoSummaries();
+      flushSummaries();
     };
     closeSummaryFn = close;
     card.querySelector('#tvs-close').onclick = close;
@@ -2196,11 +1611,35 @@ export async function init(api) {
     }
   }, 70);
 
-  window.addEventListener('app:resume', () => {
-    processVideoJobs();
+  window.addEventListener('vault:state', (ev) => {
+    const st = ev.detail || {};
+    if (st.videoActive && st.videoInfo) {
+      renderVideoBgBar(st.videoInfo);
+    } else {
+      removeBgBar();
+    }
+    if (st.running) scheduleBgPoll(2000);
   });
 
-  processVideoJobs();
+  window.addEventListener('vault:dir-touched', async (ev) => {
+    const dirs = ev.detail?.dirs || [];
+    const st = api.store.get();
+    if (st.currentPath && dirs.includes(st.currentPath) && (!st.selection || st.selection.size === 0)) {
+      await api.browser.loadDir(st.currentPath);
+    }
+  });
+
+  window.addEventListener('vault:job-finished', () => {
+    consumePendingSummaries();
+  });
+
+  window.addEventListener('app:resume', () => {
+    syncServiceState();
+    consumePendingSummaries();
+  });
+
+  await syncServiceState();
+  await consumePendingSummaries();
 }
 
 function esc(v) {

@@ -19,6 +19,7 @@ class NotificationHelper(private val context: Context) {
 
     companion object {
         const val DEFAULT_CHANNEL = "myeco_default"
+        const val PROGRESS_CHANNEL = "myeco_progress"
         const val EXTRA_ID = "myeco_notify_id"
         const val EXTRA_CHANNEL = "myeco_notify_channel"
         const val EXTRA_TITLE = "myeco_notify_title"
@@ -57,7 +58,8 @@ class NotificationHelper(private val context: Context) {
             progress: Int = -1,
             maxProgress: Int = 100,
             indeterminate: Boolean = false,
-            actions: JSONArray? = null
+            actions: JSONArray? = null,
+            onlyAlertOnce: Boolean = false
         ) {
             ensureChannel(context, channelId)
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -76,6 +78,8 @@ class NotificationHelper(private val context: Context) {
                 .setContentText(text)
                 .setOngoing(ongoing)
                 .setAutoCancel(autoCancel)
+                .setOnlyAlertOnce(onlyAlertOnce)
+                .setSilent(onlyAlertOnce)
                 .setContentIntent(clickPi)
 
             if (!bigText.isNullOrBlank()) {
@@ -156,7 +160,8 @@ class NotificationHelper(private val context: Context) {
             progress = params.optInt("progress", -1),
             maxProgress = params.optInt("maxProgress", 100),
             indeterminate = params.optBoolean("indeterminate", false),
-            actions = params.optJSONArray("actions")
+            actions = params.optJSONArray("actions"),
+            onlyAlertOnce = params.optBoolean("onlyAlertOnce", false)
         )
         return JSONObject().put("ok", true).put("id", id)
     }

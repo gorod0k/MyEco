@@ -10,6 +10,7 @@ import android.webkit.MimeTypeMap
 import android.webkit.WebView
 import android.widget.Toast
 import androidx.core.content.FileProvider
+import androidx.core.content.ContextCompat
 import androidx.exifinterface.media.ExifInterface
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -182,6 +183,22 @@ class NativeBridge(
             "db.backup" -> dbManager.backup(params.getString("alias"), params.getString("destPath"))
             "db.schema" -> dbManager.schema(params.getString("alias"))
             "db.listOpen" -> JSONObject().put("databases", dbManager.listOpen())
+
+            "vault.startCompressService" -> {
+                val i = Intent(activity, VaultCompressService::class.java).apply {
+                    action = VaultCompressService.ACTION_START
+                }
+                ContextCompat.startForegroundService(activity, i)
+                JSONObject().put("ok", true)
+            }
+            "vault.cancelCompressService" -> {
+                val i = Intent(activity, VaultCompressService::class.java).apply {
+                    action = VaultCompressService.ACTION_CANCEL
+                }
+                activity.startService(i)
+                JSONObject().put("ok", true)
+            }
+            "vault.getServiceState" -> VaultCompressService.getStateJson()
 
             "media.getExif" -> getExif(params.getString("path"))
             "media.getVideoMeta" -> getVideoMeta(params.getString("path"))

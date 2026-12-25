@@ -15,6 +15,9 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 
 class DbManager {
+    companion object {
+        val shared = DbManager()
+    }
     private class DbEntry(val db: SQLiteDatabase, val path: String)
 
     private val dispatchers = ConcurrentHashMap<String, ExecutorCoroutineDispatcher>()
@@ -25,6 +28,40 @@ class DbManager {
         return dispatchers.computeIfAbsent(alias) {
             Executors.newSingleThreadExecutor().asCoroutineDispatcher()
         }
+    }
+
+    suspend fun ensureOpen(alias: String, path: String) = withContext(dispatcherFor(alias)) {
+        require(path.isNotBlank()) { "Path is required" }
+        val existing = dbs[alias]
+        if (existing != null && existing.db.isOpen) {
+            val same = try {
+                File(existing.path).canonicalFile == File(path).canonicalFile
+            } catch (_: Exception) {
+                existing.path == path
+            }
+            if (same) return@withContext
+        }
+        openInternal(alias, path)
+    }
+
+    private fun openInternal(alias: String, path: String) {
+        dbs.remove(alias)?.let { old ->
+            if (old.db.isOpen) {
+                while (old.db.inTransaction()) old.db.endTransaction()
+                old.db.close()
+            }
+        }
+        val file = File(path)
+        file.parentFile?.let { if (!it.exists()) it.mkdirs() }
+
+        val db = SQLiteDatabase.openDatabase(
+            file.absolutePath,
+            null,
+            SQLiteDatabase.OPEN_READWRITE or SQLiteDatabase.CREATE_IF_NECESSARY
+        )
+        db.enableWriteAheadLogging()
+        db.execSQL("PRAGMA foreign_keys = ON;")
+        dbs[alias] = DbEntry(db, file.absolutePath)
     }
 
     suspend fun open(alias: String, path: String) = withContext(dispatcherFor(alias)) {

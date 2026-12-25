@@ -74,7 +74,7 @@ class MainActivity : Activity(), NativeBridge.UiActions {
     private lateinit var intentHelper: IntentHelper
     private lateinit var avifHelper: AvifHelper
     private lateinit var httpHelper: HttpHelper
-    private val dbManager = DbManager()
+    private val dbManager = DbManager.shared
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     private lateinit var rootLayout: FrameLayout
@@ -204,6 +204,16 @@ class MainActivity : Activity(), NativeBridge.UiActions {
         buildUi()
         setupInsets()
         rootLayout.post { setupSystemBars() }
+        VaultCompressService.listener = { evName, detail ->
+            runOnUiThread {
+                if (evName == "vault:state") {
+                    setKeepScreenOn("vault_service", detail.optBoolean("running", false))
+                }
+                if (webViewLoaded["core"] == true && !coreLoadFailed) {
+                    emitToJs("core", evName, detail)
+                }
+            }
+        }
         getOrCreateWebView("core")
         setupBackNavigation()
         captureNotificationIntent(intent)
@@ -228,6 +238,7 @@ class MainActivity : Activity(), NativeBridge.UiActions {
         permissionBanner.visibility = View.GONE
         webViewContainer.visibility = View.VISIBLE
         fabButton.visibility = View.VISIBLE
+        setKeepScreenOn("vault_service", VaultCompressService.isRunning)
 
         if (!startupHandled) {
             startupHandled = true
@@ -258,7 +269,10 @@ class MainActivity : Activity(), NativeBridge.UiActions {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && backCallback != null) {
                 onBackInvokedDispatcher.unregisterOnBackInvokedCallback(backCallback!!)
             }
-            dbManager.closeAllSync()
+            VaultCompressService.listener = null
+            if (!VaultCompressService.isRunning) {
+                dbManager.closeAllSync()
+            }
             scope.cancel()
             webViews.values.forEach {
                 try { it.destroy() } catch (_: Exception) {}
