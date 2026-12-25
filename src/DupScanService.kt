@@ -360,7 +360,8 @@ class DupScanService : Service() {
         updateProgressNotification("Поиск дублей", "Сравнение ${indexed.size} фото...", totalToHash, totalToHash.coerceAtLeast(1), true)
         emitState("Сравнение ${indexed.size} фото...", indexed.size, indexed.size)
 
-        val groups = clusterImages(indexed, preset)
+        val ignoredMap = loadIgnoredPairsMap()
+        val groups = clusterImages(indexed, preset, ignoredMap)
 
         val resultJson = JSONObject()
             .put("ok", true)
@@ -468,6 +469,36 @@ class DupScanService : Service() {
             "CREATE INDEX IF NOT EXISTS idx_media_hashes_dir ON media_hashes(dir);",
             null
         )
+        dbManager.execute(
+            "dup_cache",
+            """
+            CREATE TABLE IF NOT EXISTS ignored_pairs (
+                path_a TEXT NOT NULL,
+                path_b TEXT NOT NULL,
+                sig_a TEXT NOT NULL DEFAULT '',
+                sig_b TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY (path_a, path_b)
+            );
+            """.trimIndent(),
+            null
+        )
+    }
+
+    private suspend fun loadIgnoredPairsMap(): HashMap<String, Pair<String, String>> {
+        val map = HashMap<String, Pair<String, String>>()
+        val rows = dbManager.query(
+            "dup_cache",
+            "SELECT path_a, path_b, sig_a, sig_b FROM ignored_pairs",
+            null
+        )
+        for (i in 0 until rows.length()) {
+            val r = rows.getJSONObject(i)
+            val pa = r.getString("path_a")
+            val pb = r.getString("path_b")
+            map["$pa\n$pb"] = r.optString("sig_a", "") to r.optString("sig_b", "")
+        }
+        return map
     }
 
     private suspend fun loadCacheMap(): HashMap<String, JSONObject> {
@@ -850,7 +881,7 @@ class DupScanService : Service() {
         return SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date(mtime))
     }
 
-    private fun clusterImages(items: List<IndexedImage>, preset: String): JSONArray {
+    private fun clusterImages(items: List<IndexedImage>, preset: String, ignoredMap: Map<String, Pair<String, String>>): JSONArray {
         val n = items.size
         if (n < 2) return JSONArray()
 
@@ -916,6 +947,19 @@ class DupScanService : Service() {
                     cDiffSum += abs(ci[k] - cj[k])
                 }
                 if (cDiffSum / 27 > maxColor) continue
+
+                val itemI = items[i]
+                val itemJ = items[j]
+                val first = if (itemI.path <= itemJ.path) itemI else itemJ
+                val second = if (itemI.path <= itemJ.path) itemJ else itemI
+                val ign = ignoredMap["${first.path}\n${second.path}"]
+                if (ign != null) {
+                    val sigA = "${first.size}_${first.mtime}"
+                    val sigB = "${second.size}_${second.mtime}"
+                    if ((ign.first.isEmpty() || ign.first == sigA) && (ign.second.isEmpty() || ign.second == sigB)) {
+                        continue
+                    }
+                }
 
                 union(i, j, dDist + pDist)
             }

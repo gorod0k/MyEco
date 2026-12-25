@@ -215,6 +215,67 @@ export async function init(api) {
     return remaining[0] || null;
   }
 
+  function normalizePair(item1, item2) {
+    const a = item1.path <= item2.path ? item1 : item2;
+    const b = item1.path <= item2.path ? item2 : item1;
+    return {
+      pathA: a.path,
+      pathB: b.path,
+      sigA: `${a.size}_${a.mtime}`,
+      sigB: `${b.size}_${b.mtime}`
+    };
+  }
+
+  async function saveIgnoredPairs(pairs) {
+    if (!pairs || pairs.length === 0) return;
+    await api.native.call('db.open', { alias: CACHE_DB_ALIAS, path: CACHE_DB_PATH });
+    await api.native.call('db.execute', {
+      alias: CACHE_DB_ALIAS,
+      sql: `CREATE TABLE IF NOT EXISTS ignored_pairs (
+        path_a TEXT NOT NULL,
+        path_b TEXT NOT NULL,
+        sig_a TEXT NOT NULL DEFAULT '',
+        sig_b TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL DEFAULT '',
+        PRIMARY KEY (path_a, path_b)
+      );`
+    });
+    const nowStr = formatNow();
+    const sql = `INSERT INTO ignored_pairs (path_a, path_b, sig_a, sig_b, created_at)
+      VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(path_a, path_b) DO UPDATE SET
+        sig_a = excluded.sig_a,
+        sig_b = excluded.sig_b,
+        created_at = excluded.created_at;`;
+    const stmts = pairs.map((p) => ({
+      sql,
+      params: [p.pathA, p.pathB, p.sigA, p.sigB, nowStr]
+    }));
+    await api.native.call('db.transaction', { alias: CACHE_DB_ALIAS, statements: stmts });
+  }
+
+  async function skipGroup(group) {
+    const items = group.items || [];
+    const pairs = [];
+    for (let i = 0; i < items.length; i++) {
+      for (let j = i + 1; j < items.length; j++) {
+        pairs.push(normalizePair(items[i], items[j]));
+      }
+    }
+    await saveIgnoredPairs(pairs);
+    for (const it of items) selectedToDelete.delete(it.path);
+    expandedCompareGroupIds.delete(group.id);
+    if (lastResult?.groups) {
+      lastResult.groups = lastResult.groups.filter((g) => g.id !== group.id);
+      await api.native.call('fs.writeText', {
+        path: RESULT_FILE,
+        text: JSON.stringify(lastResult)
+      });
+    }
+    api.native.call('system.toast', { text: `Группа пропущена` });
+    if (hostEl) renderScreen();
+  }
+
   async function markDeletedInCacheDb(entries) {
     if (entries.length === 0) return;
     await api.native.call('db.open', { alias: CACHE_DB_ALIAS, path: CACHE_DB_PATH });
@@ -560,8 +621,19 @@ export async function init(api) {
         gHdr.className = 'df-group-header';
         gHdr.innerHTML = `
           <span>Группа #${group.id} · ${items.length} фото · ~${group.similarity}%</span>
-          <span style="font-size:11px;color:var(--muted)">${isExpanded ? 'Скрыть сравнение ▴' : 'Сравнить ▾'}</span>
+          <div class="controls-group" style="gap:6px">
+            <span style="font-size:11px;color:var(--muted)">${isExpanded ? 'Скрыть ▴' : 'Сравнить ▾'}</span>
+            <button class="btn sm" id="df-skip-grp">Пропустить</button>
+          </div>
         `;
+        gHdr.querySelector('#df-skip-grp').onclick = async (ev) => {
+          ev.stopPropagation();
+          try {
+            await skipGroup(group);
+          } catch (err) {
+            api.native.call('system.toast', { text: 'Ошибка: ' + err.message });
+          }
+        };
         gHdr.onclick = () => {
           if (expandedCompareGroupIds.has(group.id)) {
             expandedCompareGroupIds.delete(group.id);
@@ -596,7 +668,17 @@ export async function init(api) {
               <select class="input" id="cmp-b" style="width:auto;padding:3px 6px;font-size:12px">
                 ${items.map((it, k) => `<option value="${k}" ${k === safeB ? 'selected' : ''}>#${k + 1} ${esc(it.name)}</option>`).join('')}
               </select>
+              <button class="btn sm" id="cmp-skip-pair">Пропустить пару</button>
             `;
+            nav.querySelector('#cmp-skip-pair').onclick = async () => {
+              if (safeA === safeB) return;
+              try {
+                await saveIgnoredPairs([normalizePair(items[safeA], items[safeB])]);
+                api.native.call('system.toast', { text: 'Пара пропущена в БД' });
+              } catch (err) {
+                api.native.call('system.toast', { text: 'Ошибка: ' + err.message });
+              }
+            };
             nav.querySelector('#cmp-a').onchange = (ev) => {
               comparePairByGroup.set(group.id, [Number(ev.target.value), safeB]);
               renderScreen();
@@ -726,18 +808,49 @@ export async function init(api) {
     id: 'dup_finder',
     title: 'Плагин Поиск дублей',
     order: 35,
-    render: (el) => {
+    render: async (el) => {
+      let ignoredCnt = 0;
+      try {
+        const ex = await api.native.call('fs.exists', { path: CACHE_DB_PATH });
+        if (ex.exists) {
+          await api.native.call('db.open', { alias: CACHE_DB_ALIAS, path: CACHE_DB_PATH });
+          const res = await api.native.call('db.query', {
+            alias: CACHE_DB_ALIAS,
+            sql: "SELECT COUNT(*) AS cnt FROM ignored_pairs"
+          });
+          ignoredCnt = Number(res.rows?.[0]?.cnt) || 0;
+        }
+      } catch (_) {}
+
       el.innerHTML = `
         <div class="field-label">Корзина для дублей вне Vault (dupTrashDir)</div>
         <input class="input" id="df-trash-dir" value="${esc(cfg.dupTrashDir)}">
-        <div class="field-label">Кэш хэшей (только чтение): ${esc(CACHE_DB_PATH)}</div>
-        <div class="field-label">Лог удалений (только чтение): ${esc(DELETE_LOG_PATH)}</div>
+        <div class="field-label">Кэш хэшей: ${esc(CACHE_DB_PATH)}</div>
+        <div class="field-label">Лог удалений: ${esc(DELETE_LOG_PATH)}</div>
         <button class="btn primary btn-save-center" id="df-save-cfg">Сохранить настройки Поиска дублей</button>
+        <button class="btn" id="df-clear-ignored">Сбросить пропущенные пары (${ignoredCnt})</button>
       `;
       el.querySelector('#df-save-cfg').onclick = async () => {
         const nextTrash = el.querySelector('#df-trash-dir').value.trim().replace(/\/+$/, '') || DEFAULTS.dupTrashDir;
         await saveCfg({ dupTrashDir: nextTrash });
         await api.native.call('system.toast', { text: 'Настройки Поиска дублей сохранены' });
+      };
+      el.querySelector('#df-clear-ignored').onclick = async () => {
+        const ok = await api.ui.confirm({
+          title: 'Сбросить пропущенные пары?',
+          text: 'Ранее пропущенные пары дублей снова будут показываться при следующем сканировании.',
+          okText: 'Сбросить',
+          danger: true
+        });
+        if (!ok) return;
+        try {
+          await api.native.call('db.open', { alias: CACHE_DB_ALIAS, path: CACHE_DB_PATH });
+          await api.native.call('db.execute', { alias: CACHE_DB_ALIAS, sql: 'DELETE FROM ignored_pairs' });
+          el.querySelector('#df-clear-ignored').textContent = 'Сбросить пропущенные пары (0)';
+          await api.native.call('system.toast', { text: 'Список пропущенных пар очищен' });
+        } catch (err) {
+          await api.native.call('system.toast', { text: 'Ошибка: ' + err.message });
+        }
       };
     }
   });
