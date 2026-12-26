@@ -92,7 +92,8 @@ function parseSiteObj(raw) {
     const parsed = JSON.parse(raw);
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
   } catch (_) {}
-  return {};
+  const txt = String(raw).trim();
+  return txt ? { link: [txt] } : {};
 }
 
 function siteObjToLines(siteObj) {
@@ -112,7 +113,7 @@ function linesToSiteObj(text) {
   for (const rawLine of String(text || '').split('\n')) {
     const line = rawLine.trim();
     if (!line) continue;
-    if (/^https?:\/\//i.test(line)) {
+    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(line)) {
       res.link = res.link || [];
       res.link.push(line);
       continue;
@@ -677,7 +678,10 @@ export async function init(api) {
     });
 
     // 4. Остальные поля
-    const cityIn = addField(body, 'Город / Адрес', 'input', row.city || '');
+    const cityIn = addField(body, 'Город / Адрес', 'textarea', row.city || '', '', 1);
+    cityIn.classList.add('ct-auto-ta');
+    cityIn.addEventListener('input', () => autoResizeTextarea(cityIn, 6));
+
     const birthIn = addField(body, 'Дата рождения', 'input', row.birth || '', 'ГГГГ-ММ-ДД или ДД.ММ.ГГГГ');
 
     let ageVal = String(row.age || '').trim();
@@ -722,15 +726,17 @@ export async function init(api) {
     infoIn.classList.add('ct-auto-ta');
     infoIn.addEventListener('input', () => autoResizeTextarea(infoIn, 10));
 
-    // Mail + кнопка копировать
+    // Mail (textarea для сохранения переносов при нескольких адресах) + кнопка копировать
     const mailLbl = document.createElement('div');
     mailLbl.className = 'field-label';
     mailLbl.textContent = 'Mail';
     const mailRow = document.createElement('div');
     mailRow.className = 'ct-tel-edit-row';
-    const mailIn = document.createElement('input');
-    mailIn.className = 'input';
+    const mailIn = document.createElement('textarea');
+    mailIn.className = 'input ct-auto-ta';
+    mailIn.rows = 1;
     mailIn.value = row.mail || '';
+    mailIn.addEventListener('input', () => autoResizeTextarea(mailIn, 4));
     const mailCp = document.createElement('button');
     mailCp.className = 'btn sm';
     mailCp.textContent = '📋';
@@ -756,8 +762,10 @@ export async function init(api) {
     document.body.appendChild(overlay);
 
     const resizeAll = () => {
+      autoResizeTextarea(cityIn, 6);
       autoResizeTextarea(siteIn, 10);
       autoResizeTextarea(infoIn, 10);
+      autoResizeTextarea(mailIn, 4);
     };
     resizeAll();
     requestAnimationFrame(resizeAll);
@@ -813,6 +821,7 @@ export async function init(api) {
         .map((t) => {
           const trimmed = t.trim();
           if (!trimmed) return '';
+          if (/[a-zA-Zа-яА-ЯёЁ]/.test(trimmed)) return trimmed;
           const n11 = normTel11(trimmed);
           return n11.length >= 10 ? n11 : trimmed;
         })
@@ -1123,7 +1132,7 @@ export async function init(api) {
       sub.className = 'ct-card-sub';
       const parts = [];
       if (tels.length > 0) parts.push(`📞 ${tels.map(formatTelDisplay).join(', ')}`);
-      if (r.city) parts.push(`📍 ${r.city}`);
+      if (r.city) parts.push(`📍 ${String(r.city).replace(/\s*\n+\s*/g, ', ')}`);
       if (r.birth) parts.push(`🎂 ${r.birth}`);
       sub.textContent = parts.join('   ');
       if (parts.length > 0) card.appendChild(sub);
