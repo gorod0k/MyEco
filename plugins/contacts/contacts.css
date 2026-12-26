@@ -22,6 +22,26 @@
   align-items: center;
 }
 
+.ct-quick-clear {
+  min-width: 36px;
+  height: 34px;
+  padding: 0 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1;
+  color: #ef4444;
+  background: rgba(239, 68, 68, 0.14);
+  border-color: rgba(239, 68, 68, 0.65);
+  flex-shrink: 0;
+}
+
+.ct-quick-clear:active {
+  background: rgba(239, 68, 68, 0.28);
+}
+
 .ct-adv-grid {
   display: flex;
   flex-direction: column;

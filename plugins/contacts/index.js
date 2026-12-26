@@ -907,15 +907,14 @@ export async function init(api) {
     `;
 
     const body = document.createElement('div');
-    body.className = 'ct-overlay-body';
+    body.className = 'ct-overlay-body ct-lex-body';
 
     const hint = document.createElement('div');
     hint.style.cssText = 'font-size:11px;color:var(--muted);line-height:1.35';
     hint.textContent = 'Разделитель: @ на отдельной строке · # комментарий · / или . (имя/тел) · a (город) · i (инфо) · b (дата рожд.) · m (mail) · t (тип) · авто-распознавание РФ тел, email, vk/tg/ig/fb/https';
 
     const ta = document.createElement('textarea');
-    ta.className = 'input';
-    ta.rows = 8;
+    ta.className = 'input ct-lex-ta';
     ta.placeholder = '/Аня\n+79991234567\ntg @anya_k\na Москва\nt mamba\n@';
 
     const btnRow = document.createElement('div');
@@ -927,7 +926,7 @@ export async function init(api) {
     `;
 
     const previewBox = document.createElement('div');
-    previewBox.style.cssText = 'display:flex;flex-direction:column;gap:8px';
+    previewBox.style.cssText = 'display:none;flex-direction:column;gap:8px';
 
     body.append(hint, ta, btnRow, previewBox);
 
@@ -967,11 +966,15 @@ export async function init(api) {
       ta.value = '';
       parsedBlocks = [];
       previewBox.innerHTML = '';
+      previewBox.style.display = 'none';
+      body.classList.remove('has-preview');
       commitBtn.disabled = true;
       commitBtn.textContent = '✓ Добавить в БД';
     };
 
     btnRow.querySelector('#ctl-check').onclick = async () => {
+      body.classList.add('has-preview');
+      previewBox.style.display = 'flex';
       previewBox.innerHTML = '<div style="color:var(--muted);font-size:12px">Разбор и проверка дублей в БД...</div>';
       parsedBlocks = parseLexerInput(ta.value);
       if (parsedBlocks.length === 0) {
@@ -1048,6 +1051,7 @@ export async function init(api) {
 
       commitBtn.disabled = hasErrors || validCount === 0;
       commitBtn.textContent = `✓ Добавить в БД (${validCount})`;
+      previewBox.scrollIntoView({ behavior: 'smooth', block: 'start' });
     };
 
     commitBtn.onclick = async () => {
@@ -1202,15 +1206,29 @@ export async function init(api) {
     quickRow.className = 'ct-quick-row';
     const quickIn = document.createElement('input');
     quickIn.className = 'input';
-    quickIn.type = 'search';
+    quickIn.type = 'text';
+    quickIn.setAttribute('inputmode', 'search');
+    quickIn.setAttribute('enterkeyhint', 'search');
     quickIn.placeholder = 'Быстрый поиск (имя, тел, сайт, город, инфо)...';
     quickIn.value = searchState.quickQuery;
+
+    const clearQuickBtn = document.createElement('button');
+    clearQuickBtn.className = 'btn ct-quick-clear';
+    clearQuickBtn.title = 'Очистить поиск';
+    clearQuickBtn.textContent = '✕';
+    clearQuickBtn.onclick = () => {
+      quickIn.value = '';
+      searchState.quickQuery = '';
+      clearTimeout(debounceTimer);
+      runSearch(true);
+      quickIn.focus();
+    };
 
     const advToggleBtn = document.createElement('button');
     advToggleBtn.className = 'btn sm' + (searchState.advOpen ? ' active' : '');
     advToggleBtn.textContent = 'Фильтры';
 
-    quickRow.append(quickIn, advToggleBtn);
+    quickRow.append(quickIn, clearQuickBtn, advToggleBtn);
     searchPanel.appendChild(quickRow);
 
     quickIn.addEventListener('input', () => {
