@@ -22,24 +22,42 @@
   align-items: center;
 }
 
-.ct-quick-clear {
-  min-width: 36px;
-  height: 34px;
-  padding: 0 8px;
+.ct-search-box {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+}
+
+.ct-search-in {
+  width: 100%;
+  padding-right: 32px;
+}
+
+.ct-search-clear {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 24px;
+  height: 24px;
+  border: none;
+  background: transparent;
+  color: #ef4444;
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: 18px;
-  font-weight: 700;
-  line-height: 1;
-  color: #ef4444;
-  background: rgba(239, 68, 68, 0.14);
-  border-color: rgba(239, 68, 68, 0.65);
-  flex-shrink: 0;
+  border-radius: 50%;
+  cursor: pointer;
+  padding: 0;
 }
 
-.ct-quick-clear:active {
-  background: rgba(239, 68, 68, 0.28);
+.ct-search-clear:active {
+  background: rgba(239, 68, 68, 0.18);
 }
 
 .ct-adv-grid {
@@ -159,6 +177,7 @@
   padding: 10px 54px 10px 12px;
   background: var(--surface);
   border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
 }
 
 .ct-overlay-body {
@@ -180,6 +199,7 @@
   border-top: 1px solid var(--border);
   display: flex;
   gap: 8px;
+  flex-shrink: 0;
 }
 
 .ct-tel-edit-row {
@@ -232,6 +252,33 @@
   flex-shrink: 0;
   overflow-x: hidden;
   overflow-y: auto;
+}
+
+.ct-lex-body {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: hidden;
+  padding: 10px 12px 12px 12px;
+}
+
+.ct-lex-body.has-preview {
+  overflow-y: auto;
+}
+
+.ct-lex-ta {
+  font: inherit;
+  line-height: 1.4;
+  resize: none;
+  flex: 1 1 0;
+  min-height: 120px;
+  height: 100%;
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+.ct-lex-body.has-preview .ct-lex-ta {
+  flex: 0 0 42vh;
+  height: 42vh;
 }
 
 .ct-lex-card {

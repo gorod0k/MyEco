@@ -36,6 +36,10 @@ const LEXER_COLORS = {
   type: '#4338ca'
 };
 
+function INFO_SVG() {
+  return `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:block"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><circle cx="12" cy="8" r="1.2" fill="currentColor" stroke="none"/></svg>`;
+}
+
 function ensureCss() {
   const id = 'myeco-contacts-css';
   if (document.getElementById(id)) return;
@@ -349,6 +353,7 @@ export async function init(api) {
 
   let closeEditOverlay = null;
   let closeLexerOverlay = null;
+  let closeLexerHelp = null;
 
   async function ensureDbOpen() {
     const ex = await api.native.call('fs.exists', { path: cfg.dbPath });
@@ -903,15 +908,11 @@ export async function init(api) {
     hdr.className = 'ct-overlay-header';
     hdr.innerHTML = `
       <div style="font-weight:700;font-size:15px">@ Лексер (пакетный импорт)</div>
-      <button class="btn sm" id="ctl-close">✕</button>
+      <button class="btn sm icon-btn" id="ctl-info" title="Синтаксис Лексера">${INFO_SVG()}</button>
     `;
 
     const body = document.createElement('div');
     body.className = 'ct-overlay-body ct-lex-body';
-
-    const hint = document.createElement('div');
-    hint.style.cssText = 'font-size:11px;color:var(--muted);line-height:1.35';
-    hint.textContent = 'Разделитель: @ на отдельной строке · # комментарий · / или . (имя/тел) · a (город) · i (инфо) · b (дата рожд.) · m (mail) · t (тип) · авто-распознавание РФ тел, email, vk/tg/ig/fb/https';
 
     const ta = document.createElement('textarea');
     ta.className = 'input ct-lex-ta';
@@ -928,7 +929,7 @@ export async function init(api) {
     const previewBox = document.createElement('div');
     previewBox.style.cssText = 'display:none;flex-direction:column;gap:8px';
 
-    body.append(hint, ta, btnRow, previewBox);
+    body.append(ta, btnRow, previewBox);
 
     const footer = document.createElement('div');
     footer.className = 'ct-overlay-footer';
@@ -944,12 +945,56 @@ export async function init(api) {
 
     let parsedBlocks = [];
 
+    const openHelpModal = () => {
+      closeLexerHelp?.();
+      const mb = document.createElement('div');
+      mb.className = 'modal-backdrop';
+      const mc = document.createElement('div');
+      mc.className = 'modal-card';
+      mc.innerHTML = `
+        <div class="modal-header">
+          <span>Синтаксис @ Лексера</span>
+          <button class="btn sm" id="ctlh-x">✕</button>
+        </div>
+        <div class="modal-body" style="font-size:12.5px;line-height:1.45">
+          <div><b>@</b> (на отдельной строке) — разделитель анкет</div>
+          <div><b># ...</b> — комментарий (строка игнорируется)</div>
+          <div><b>/ ...</b> или <b>. ...</b> — имя или телефон (если ≥10 цифр → телефон, иначе имя)</div>
+          <div><b>Автоопределение:</b> РФ-номера (<code>+7</code>/<code>8</code>/<code>9...</code>) и email</div>
+          <div><b>Соцсети и ссылки:</b></div>
+          <div class="logs-box" style="max-height:none">VK: vk.com/..., vk @..., vk ...
+IG: instagram.com/..., ig @..., иг @...
+TG: t.me/..., tg @..., тг @..., tg://user?id=...
+FB: facebook.com/..., fb @...
+Link: https://... или l ...</div>
+          <div><b>Префиксы полей:</b></div>
+          <div>• <code>a ...</code> — город / адрес (<code>city</code>)</div>
+          <div>• <code>i ...</code> — инфо (<code>info</code>)</div>
+          <div>• <code>b ...</code> — дата рождения (нормализуется в <code>ГГГГ-ММ-ДД</code>)</div>
+          <div>• <code>m ...</code> — email (<code>mail</code>)</div>
+          <div>• <code>t ...</code> — тип / тег (<code>type</code>)</div>
+          <button class="btn primary btn-save-center" id="ctlh-ok">Понятно</button>
+        </div>
+      `;
+      mb.appendChild(mc);
+      document.body.appendChild(mb);
+      const closeH = () => {
+        mb.remove();
+        closeLexerHelp = null;
+      };
+      closeLexerHelp = closeH;
+      mc.querySelector('#ctlh-x').onclick = closeH;
+      mc.querySelector('#ctlh-ok').onclick = closeH;
+      mb.onclick = (e) => { if (e.target === mb) closeH(); };
+    };
+
     const close = () => {
+      closeLexerHelp?.();
       overlay.remove();
       closeLexerOverlay = null;
     };
     closeLexerOverlay = close;
-    hdr.querySelector('#ctl-close').onclick = close;
+    hdr.querySelector('#ctl-info').onclick = openHelpModal;
 
     btnRow.querySelector('#ctl-paste').onclick = async () => {
       try {
@@ -1204,8 +1249,12 @@ export async function init(api) {
 
     const quickRow = document.createElement('div');
     quickRow.className = 'ct-quick-row';
+
+    const searchBox = document.createElement('div');
+    searchBox.className = 'ct-search-box';
+
     const quickIn = document.createElement('input');
-    quickIn.className = 'input';
+    quickIn.className = 'input ct-search-in';
     quickIn.type = 'text';
     quickIn.setAttribute('inputmode', 'search');
     quickIn.setAttribute('enterkeyhint', 'search');
@@ -1213,7 +1262,8 @@ export async function init(api) {
     quickIn.value = searchState.quickQuery;
 
     const clearQuickBtn = document.createElement('button');
-    clearQuickBtn.className = 'btn ct-quick-clear';
+    clearQuickBtn.className = 'ct-search-clear';
+    clearQuickBtn.type = 'button';
     clearQuickBtn.title = 'Очистить поиск';
     clearQuickBtn.textContent = '✕';
     clearQuickBtn.onclick = () => {
@@ -1224,11 +1274,13 @@ export async function init(api) {
       quickIn.focus();
     };
 
+    searchBox.append(quickIn, clearQuickBtn);
+
     const advToggleBtn = document.createElement('button');
     advToggleBtn.className = 'btn sm' + (searchState.advOpen ? ' active' : '');
     advToggleBtn.textContent = 'Фильтры';
 
-    quickRow.append(quickIn, clearQuickBtn, advToggleBtn);
+    quickRow.append(searchBox, advToggleBtn);
     searchPanel.appendChild(quickRow);
 
     quickIn.addEventListener('input', () => {
@@ -1390,6 +1442,11 @@ export async function init(api) {
   api.events.on('system:back', (ctx) => {
     if (!ctx.handled && closeEditOverlay) {
       closeEditOverlay();
+      ctx.handled = true;
+      return;
+    }
+    if (!ctx.handled && closeLexerHelp) {
+      closeLexerHelp();
       ctx.handled = true;
       return;
     }
