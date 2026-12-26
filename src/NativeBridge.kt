@@ -184,6 +184,13 @@ class NativeBridge(
             "db.schema" -> dbManager.schema(params.getString("alias"))
             "db.listOpen" -> JSONObject().put("databases", dbManager.listOpen())
 
+            "contacts.listTypes" -> dbManager.contactsListTypes(params.getString("alias"))
+            "contacts.search" -> dbManager.contactsSearch(params.getString("alias"), params)
+            "contacts.findDuplicates" -> dbManager.contactsFindDuplicates(
+                params.getString("alias"),
+                params.getJSONArray("queries")
+            )
+
             "vault.startCompressService" -> {
                 val i = Intent(activity, VaultCompressService::class.java).apply {
                     action = VaultCompressService.ACTION_START
