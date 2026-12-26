@@ -482,7 +482,7 @@ class DbManager {
                     val arr = JSONArray(telRaw)
                     List(arr.length()) { arr.optString(it, "") }
                 } catch (_: Exception) {
-                    telRaw.split(Regex("[,;\s]+"))
+                    telRaw.split(Regex("[,;\\s]+"))
                 }
                 for (t in telItems) {
                     val p10 = normPhone10(t)
@@ -511,7 +511,7 @@ class DbManager {
                 } catch (_: Exception) {}
 
                 // Почта
-                for (m in mailRaw.split(Regex("[,;\s]+"))) {
+                for (m in mailRaw.split(Regex("[,;\\s]+"))) {
                     val cleanM = m.trim().lowercase(Locale.ROOT)
                     if (cleanM.contains("@") && cleanM.length >= 5) {
                         mailIndex.getOrPut(cleanM) { ArrayList() }.add(summary)
