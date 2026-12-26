@@ -63,24 +63,6 @@
   font-weight: 600;
 }
 
-.ct-chip.hlam {
-  border-color: rgba(245, 158, 11, 0.55);
-  background: rgba(245, 158, 11, 0.16);
-  color: #fcd34d;
-}
-
-.ct-chip.hlam.active {
-  border-color: #f59e0b;
-  background: rgba(245, 158, 11, 0.30);
-  color: #fef08a;
-}
-
-.ct-chip.fav {
-  border-color: rgba(250, 204, 21, 0.45);
-  background: rgba(250, 204, 21, 0.12);
-  color: #fde047;
-}
-
 .ct-chip.del {
   border-color: rgba(239, 68, 68, 0.55);
   background: rgba(239, 68, 68, 0.18);
@@ -176,22 +158,54 @@
   gap: 8px;
 }
 
-.ct-action-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  padding: 6px 8px;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  font-size: 13px;
-}
-
 .ct-tel-edit-row {
   display: flex;
   align-items: center;
+  gap: 4px;
+}
+
+.ct-tel-edit-row .input {
+  flex: 1;
+  min-width: 90px;
+}
+
+.ct-tel-edit-row .btn.sm {
+  padding: 5px 6px;
+  font-size: 11px;
+  flex-shrink: 0;
+}
+
+.ct-tag-add-wrap {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ct-tag-dropdown {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 100%;
+  margin-top: 4px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  max-height: 180px;
+  overflow-y: auto;
+  z-index: 30;
+  display: flex;
+  flex-wrap: wrap;
   gap: 6px;
+  padding: 8px;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.55);
+}
+
+.ct-auto-ta {
+  resize: none;
+  line-height: 1.4;
+  overflow-x: hidden;
+  overflow-y: auto;
 }
 
 .ct-lex-card {

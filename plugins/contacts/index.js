@@ -6,15 +6,18 @@ const DEFAULTS = {
   pageSize: 50
 };
 
+const ALLOWED_TAGS = ['azbyka', 'mamba', 'tinder', 'favourite', 'hlam', 'other', 'badoo', 'sex', 'tg'];
+
 const TAG_META = {
-  favourite: { icon: '⭐', cls: 'fav' },
   azbyka: { icon: '📘', cls: '' },
   mamba: { icon: '💘', cls: '' },
   tinder: { icon: '🔥', cls: '' },
+  favourite: { icon: '⭐', cls: '' },
+  hlam: { icon: '⚠️', cls: '' },
+  other: { icon: '🏷️', cls: '' },
   badoo: { icon: '💜', cls: '' },
   sex: { icon: '💋', cls: '' },
-  other: { icon: '🏷️', cls: '' },
-  hlam: { icon: '⚠️', cls: 'hlam' },
+  tg: { icon: '✈️', cls: '' },
   '<del>': { icon: '🗑️', cls: 'del' }
 };
 
@@ -71,12 +74,6 @@ function normTel11(raw) {
   let d = String(raw || '').replace(/[^0-9]/g, '');
   if (d.length === 11 && d[0] === '8' && d[1] === '9') d = '7' + d.slice(1);
   if (d.length === 10 && d[0] === '9') d = '7' + d;
-  return d;
-}
-
-function normTel10(raw) {
-  const d = String(raw || '').replace(/[^0-9]/g, '');
-  if (d.length === 11 && (d[0] === '7' || d[0] === '8')) return d.slice(1);
   return d;
 }
 
@@ -142,22 +139,10 @@ function buildSocialUrl(key, val) {
   if (/^(https?:\/\/|tg:\/\/)/i.test(v)) return v;
   const k = String(key || '').toLowerCase();
   const clean = v.replace(/^@+/, '');
-  if (k === 'tg') {
-    if (/^\d+$/.test(clean)) return `https://t.me/${clean}`;
-    return `https://t.me/${clean}`;
-  }
-  if (k === 'vk') {
-    if (/^vk\.com\//i.test(clean)) return `https://${clean}`;
-    return `https://vk.com/${clean}`;
-  }
-  if (k === 'ig') {
-    if (/^instagram\.com\//i.test(clean)) return `https://${clean}`;
-    return `https://instagram.com/${clean}`;
-  }
-  if (k === 'fb') {
-    if (/^facebook\.com\//i.test(clean)) return `https://${clean}`;
-    return `https://facebook.com/${clean}`;
-  }
+  if (k === 'tg') return `https://t.me/${clean}`;
+  if (k === 'vk') return /^vk\.com\//i.test(clean) ? `https://${clean}` : `https://vk.com/${clean}`;
+  if (k === 'ig') return /^instagram\.com\//i.test(clean) ? `https://${clean}` : `https://instagram.com/${clean}`;
+  if (k === 'fb') return /^facebook\.com\//i.test(clean) ? `https://${clean}` : `https://facebook.com/${clean}`;
   return `https://${clean}`;
 }
 
@@ -165,13 +150,9 @@ function normalizeBirth(raw) {
   const s = String(raw || '').trim();
   if (!s) return '';
   let m = s.match(/^(\d{4})[.\-/](\d{1,2})[.\-/](\d{1,2})$/);
-  if (m) {
-    return `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}`;
-  }
+  if (m) return `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}`;
   m = s.match(/^(\d{1,2})[.\-/](\d{1,2})[.\-/](\d{4})$/);
-  if (m) {
-    return `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
-  }
+  if (m) return `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
   m = s.match(/^(\d{1,2})[.\-/](\d{1,2})[.\-/](\d{2})$/);
   if (m) {
     const yy = Number(m[3]);
@@ -189,6 +170,21 @@ function formatUtcToLocal(utcStr) {
   if (Number.isNaN(d.getTime())) return s;
   const p = (n) => String(n).padStart(2, '0');
   return `${p(d.getDate())}.${p(d.getMonth() + 1)}.${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+function autoResizeTextarea(ta, maxLines = 10) {
+  if (!ta) return;
+  const cs = getComputedStyle(ta);
+  const lh = parseFloat(cs.lineHeight) || (parseFloat(cs.fontSize) * 1.4) || 20;
+  const pad = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
+  const brd = (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.borderBottomWidth) || 0);
+  const maxH = Math.ceil(lh * maxLines + pad + brd);
+  const minH = Math.ceil(lh * 2 + pad + brd);
+  ta.style.height = 'auto';
+  const scrollH = ta.scrollHeight + brd;
+  const targetH = Math.min(maxH, Math.max(minH, scrollH));
+  ta.style.height = `${targetH}px`;
+  ta.style.overflowY = scrollH > maxH ? 'auto' : 'hidden';
 }
 
 function parseLexerInput(text) {
@@ -327,7 +323,7 @@ export async function init(api) {
 
   let hostEl = null;
   let dbReady = false;
-  let knownTypes = [];
+  let tagCountMap = new Map();
   let searchState = {
     quickQuery: '',
     idExpr: '',
@@ -361,9 +357,13 @@ export async function init(api) {
     try {
       await ensureDbOpen();
       const res = await api.native.call('contacts.listTypes', { alias: DB_ALIAS });
-      knownTypes = res.types || [];
+      const nextMap = new Map();
+      for (const item of res.types || []) {
+        nextMap.set(String(item.tag).toLowerCase(), Number(item.count) || 0);
+      }
+      tagCountMap = nextMap;
     } catch (_) {
-      knownTypes = [];
+      tagCountMap = new Map();
     }
   }
 
@@ -417,11 +417,12 @@ export async function init(api) {
     }
   }
 
-  function renderChipElement(tag, { active = false, clickable = false, count = null, onClick = null } = {}) {
+  function renderChipElement(tag, { active = false, clickable = false, count = null, suffix = '', onClick = null } = {}) {
     const meta = getTagMeta(tag);
     const el = document.createElement('span');
     el.className = `ct-chip ${clickable ? '' : 'sm'} ${meta.cls} ${active ? 'active' : ''}`.trim();
-    el.innerHTML = `<span>${meta.icon}</span><span>${esc(tag)}${count !== null ? ` (${count})` : ''}</span>`;
+    const countTxt = count !== null ? ` (${count})` : '';
+    el.innerHTML = `<span>${meta.icon}</span><span>${esc(tag)}${countTxt}${suffix ? ' ' + esc(suffix) : ''}</span>`;
     if (clickable && onClick) {
       el.onclick = onClick;
     }
@@ -487,66 +488,13 @@ export async function init(api) {
     const body = document.createElement('div');
     body.className = 'ct-overlay-body';
 
-    // Блок быстрых действий для существующего контакта
-    if (!isNew) {
-      const hasActions = tels.length > 0 || Object.keys(siteObj).length > 0 || (row.mail || '').trim();
-      if (hasActions) {
-        const actBox = document.createElement('div');
-        actBox.style.cssText = 'display:flex;flex-direction:column;gap:6px';
-
-        for (const t of tels) {
-          const d11 = normTel11(t);
-          const tgUrl = d11.length >= 10 ? `https://t.me/+${d11}` : '';
-          const waUrl = d11.length >= 10 ? `https://wa.me/${d11}` : '';
-          const ar = document.createElement('div');
-          ar.className = 'ct-action-row';
-          ar.innerHTML = `
-            <span style="font-weight:600;word-break:break-all">${esc(formatTelDisplay(t))}</span>
-            <div class="controls-group">
-              ${tgUrl ? '<button class="btn sm" data-act="tg">TG</button>' : ''}
-              ${waUrl ? '<button class="btn sm" data-act="wa">WA</button>' : ''}
-              <button class="btn sm" data-act="cp">Копир.</button>
-            </div>
-          `;
-          ar.querySelector('[data-act="tg"]')?.addEventListener('click', () => openExternalUrl(tgUrl));
-          ar.querySelector('[data-act="wa"]')?.addEventListener('click', () => openExternalUrl(waUrl));
-          ar.querySelector('[data-act="cp"]').onclick = () => copyText(t, 'Телефон скопирован');
-          actBox.appendChild(ar);
-        }
-
-        const socialRow = document.createElement('div');
-        socialRow.className = 'controls-group';
-        for (const [k, vals] of Object.entries(siteObj)) {
-          const arr = Array.isArray(vals) ? vals : [vals];
-          for (const v of arr) {
-            const url = buildSocialUrl(k, v);
-            if (!url) continue;
-            const b = document.createElement('button');
-            b.className = 'btn sm';
-            b.textContent = `${k}: ${v}`;
-            b.onclick = () => openExternalUrl(url);
-            socialRow.appendChild(b);
-          }
-        }
-        if ((row.mail || '').trim()) {
-          for (const m of String(row.mail).split(/[,;\n\s]+/).map((s) => s.trim()).filter(Boolean)) {
-            const mb = document.createElement('button');
-            mb.className = 'btn sm';
-            mb.textContent = `✉️ ${m}`;
-            mb.onclick = () => copyText(m, 'Email скопирован');
-            socialRow.appendChild(mb);
-          }
-        }
-        if (socialRow.childNodes.length > 0) actBox.appendChild(socialRow);
-        body.appendChild(actBox);
-      }
-    }
-
-    // Форма полей
+    // 1. Вверху — Имя
     const nameIn = addField(body, 'Имя *', 'input', row.name || '');
+
+    // 2. Сразу под именем — Телефоны (в одной строке: ввод + TG + WA + копир + удалить) и кнопка "+"
     const telLblRow = document.createElement('div');
     telLblRow.style.cssText = 'display:flex;align-items:center;justify-content:space-between;margin-top:2px';
-    telLblRow.innerHTML = `<span class="field-label">Телефоны</span><button class="btn sm icon-btn" id="ct-add-tel" title="Добавить телефон">+ 📞</button>`;
+    telLblRow.innerHTML = `<span class="field-label">Телефоны</span><button class="btn sm icon-btn" id="ct-add-tel" title="Добавить телефон">+</button>`;
     body.appendChild(telLblRow);
 
     const telListEl = document.createElement('div');
@@ -558,20 +506,60 @@ export async function init(api) {
       tels.forEach((t, idx) => {
         const r = document.createElement('div');
         r.className = 'ct-tel-edit-row';
+
         const inp = document.createElement('input');
         inp.className = 'input';
         inp.type = 'tel';
         inp.placeholder = '+7...';
         inp.value = t;
-        inp.oninput = (ev) => { tels[idx] = ev.target.value; };
+
+        const tgBtn = document.createElement('button');
+        tgBtn.className = 'btn sm';
+        tgBtn.textContent = 'TG';
+
+        const waBtn = document.createElement('button');
+        waBtn.className = 'btn sm';
+        waBtn.textContent = 'WA';
+
+        const cpBtn = document.createElement('button');
+        cpBtn.className = 'btn sm';
+        cpBtn.textContent = '📋';
+        cpBtn.title = 'Копировать';
+
         const del = document.createElement('button');
         del.className = 'btn sm icon-btn';
         del.textContent = '✕';
+
+        const syncTelBtns = () => {
+          const d11 = normTel11(inp.value);
+          const ok = d11.length >= 10;
+          tgBtn.disabled = !ok;
+          waBtn.disabled = !ok;
+          cpBtn.disabled = !inp.value.trim();
+        };
+        syncTelBtns();
+
+        inp.oninput = (ev) => {
+          tels[idx] = ev.target.value;
+          syncTelBtns();
+        };
+        tgBtn.onclick = () => {
+          const d11 = normTel11(inp.value);
+          if (d11.length >= 10) openExternalUrl(`https://t.me/+${d11}`);
+        };
+        waBtn.onclick = () => {
+          const d11 = normTel11(inp.value);
+          if (d11.length >= 10) openExternalUrl(`https://wa.me/${d11}`);
+        };
+        cpBtn.onclick = () => {
+          if (inp.value.trim()) copyText(inp.value.trim(), 'Телефон скопирован');
+        };
         del.onclick = () => {
           tels.splice(idx, 1);
           drawTelInputs();
         };
-        r.append(inp, del);
+
+        r.append(inp, tgBtn, waBtn, cpBtn, del);
         telListEl.appendChild(r);
       });
     }
@@ -582,6 +570,110 @@ export async function init(api) {
       telListEl.lastElementChild?.querySelector('input')?.focus();
     };
 
+    // 3. Далее — только плашки установленных тегов и поле "+ тег"
+    const typeLbl = document.createElement('div');
+    typeLbl.className = 'field-label';
+    typeLbl.textContent = 'Теги';
+    body.appendChild(typeLbl);
+
+    const chipsBox = document.createElement('div');
+    chipsBox.className = 'ct-types-wrap';
+    body.appendChild(chipsBox);
+
+    const tagAddWrap = document.createElement('div');
+    tagAddWrap.className = 'ct-tag-add-wrap';
+    const tagInputRow = document.createElement('div');
+    tagInputRow.className = 'ct-tel-edit-row';
+    const customTagIn = document.createElement('input');
+    customTagIn.className = 'input';
+    customTagIn.placeholder = 'Добавить тег...';
+    const customTagBtn = document.createElement('button');
+    customTagBtn.className = 'btn sm';
+    customTagBtn.textContent = '+ тег';
+    tagInputRow.append(customTagIn, customTagBtn);
+
+    const tagDropdown = document.createElement('div');
+    tagDropdown.className = 'ct-tag-dropdown';
+    tagDropdown.style.display = 'none';
+
+    tagAddWrap.append(tagInputRow, tagDropdown);
+    body.appendChild(tagAddWrap);
+
+    function drawTypeChips() {
+      chipsBox.innerHTML = '';
+      const installed = Array.from(activeTypes);
+      if (installed.length === 0) {
+        const none = document.createElement('span');
+        none.style.cssText = 'font-size:12px;color:var(--muted)';
+        none.textContent = 'Теги не выбраны';
+        chipsBox.appendChild(none);
+      } else {
+        for (const tag of installed) {
+          const isDelTag = tag === '<del>';
+          const chip = renderChipElement(tag, {
+            active: !isDelTag,
+            clickable: !isDelTag,
+            suffix: isDelTag ? '' : '✕',
+            onClick: () => {
+              activeTypes.delete(tag);
+              drawTypeChips();
+              if (tagDropdown.style.display !== 'none') renderTagDropdown();
+            }
+          });
+          chipsBox.appendChild(chip);
+        }
+      }
+    }
+
+    function renderTagDropdown() {
+      const q = customTagIn.value.trim().toLowerCase();
+      const candidates = ALLOWED_TAGS.filter((t) => !activeTypes.has(t) && (!q || t.includes(q)));
+      tagDropdown.innerHTML = '';
+      if (candidates.length === 0) {
+        tagDropdown.style.display = 'none';
+        return;
+      }
+      for (const tag of candidates) {
+        const chip = renderChipElement(tag, {
+          active: false,
+          clickable: true,
+          onClick: () => {
+            activeTypes.add(tag);
+            customTagIn.value = '';
+            drawTypeChips();
+            renderTagDropdown();
+          }
+        });
+        tagDropdown.appendChild(chip);
+      }
+      tagDropdown.style.display = 'flex';
+    }
+
+    drawTypeChips();
+
+    customTagIn.onfocus = () => renderTagDropdown();
+    customTagIn.oninput = () => renderTagDropdown();
+    customTagIn.onblur = () => {
+      setTimeout(() => { tagDropdown.style.display = 'none'; }, 160);
+    };
+    const addCustomTag = () => {
+      const nt = customTagIn.value.trim().toLowerCase().replace(/[,]+/g, '');
+      if (!nt) {
+        renderTagDropdown();
+        customTagIn.focus();
+        return;
+      }
+      activeTypes.add(nt);
+      customTagIn.value = '';
+      tagDropdown.style.display = 'none';
+      drawTypeChips();
+    };
+    customTagBtn.onclick = addCustomTag;
+    customTagIn.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') addCustomTag();
+    });
+
+    // 4. Остальные поля
     const cityIn = addField(body, 'Город / Адрес', 'input', row.city || '');
     const birthIn = addField(body, 'Дата рождения', 'input', row.birth || '', 'ГГГГ-ММ-ДД или ДД.ММ.ГГГГ');
 
@@ -591,63 +683,60 @@ export async function init(api) {
       ageIn = addField(body, 'Age', 'input', ageVal);
     }
 
-    // Чипсы тегов type
-    const typeLbl = document.createElement('div');
-    typeLbl.className = 'field-label';
-    typeLbl.textContent = 'Тип (теги)';
-    body.appendChild(typeLbl);
+    // Сайты (авто-высота, max 10 строк, скролл) + кликабельные ссылки
+    const siteIn = addField(body, 'Сайты / Соцсети (формат "ключ : значение")', 'textarea', siteObjToLines(siteObj), '', 2);
+    siteIn.classList.add('ct-auto-ta');
 
-    const chipsBox = document.createElement('div');
-    chipsBox.className = 'ct-types-wrap';
-    body.appendChild(chipsBox);
+    const siteLinksRow = document.createElement('div');
+    siteLinksRow.className = 'controls-group';
+    body.appendChild(siteLinksRow);
 
-    const customTagRow = document.createElement('div');
-    customTagRow.className = 'ct-tel-edit-row';
-    const customTagIn = document.createElement('input');
-    customTagIn.className = 'input';
-    customTagIn.placeholder = 'Добавить свой тег...';
-    const customTagBtn = document.createElement('button');
-    customTagBtn.className = 'btn sm';
-    customTagBtn.textContent = '+ Тег';
-    customTagRow.append(customTagIn, customTagBtn);
-    body.appendChild(customTagRow);
-
-    function drawTypeChips() {
-      chipsBox.innerHTML = '';
-      const allTags = new Set([
-        ...Object.keys(TAG_META).filter((t) => t !== '<del>'),
-        ...knownTypes.map((x) => x.tag),
-        ...Array.from(activeTypes).filter((t) => t !== '<del>')
-      ]);
-      for (const tag of allTags) {
-        const chip = renderChipElement(tag, {
-          active: activeTypes.has(tag),
-          clickable: true,
-          onClick: () => {
-            if (activeTypes.has(tag)) activeTypes.delete(tag);
-            else activeTypes.add(tag);
-            drawTypeChips();
-          }
-        });
-        chipsBox.appendChild(chip);
+    function drawSiteQuickLinks() {
+      siteLinksRow.innerHTML = '';
+      const parsed = linesToSiteObj(siteIn.value);
+      for (const [k, vals] of Object.entries(parsed)) {
+        const arr = Array.isArray(vals) ? vals : [vals];
+        for (const v of arr) {
+          const url = buildSocialUrl(k, v);
+          if (!url) continue;
+          const b = document.createElement('button');
+          b.className = 'btn sm';
+          b.textContent = `${k}: ${v}`;
+          b.onclick = () => openExternalUrl(url);
+          siteLinksRow.appendChild(b);
+        }
       }
-      if (activeTypes.has('<del>')) {
-        chipsBox.appendChild(renderChipElement('<del>', { active: true, clickable: false }));
-      }
+      siteLinksRow.style.display = siteLinksRow.childNodes.length > 0 ? 'flex' : 'none';
     }
-    drawTypeChips();
+    drawSiteQuickLinks();
+    siteIn.addEventListener('input', () => {
+      autoResizeTextarea(siteIn, 10);
+      drawSiteQuickLinks();
+    });
 
-    customTagBtn.onclick = () => {
-      const nt = customTagIn.value.trim().toLowerCase().replace(/[,]+/g, '');
-      if (!nt) return;
-      activeTypes.add(nt);
-      customTagIn.value = '';
-      drawTypeChips();
+    // Инфо (авто-высота, max 10 строк, скролл)
+    const infoIn = addField(body, 'Инфо', 'textarea', row.info || '', '', 2);
+    infoIn.classList.add('ct-auto-ta');
+    infoIn.addEventListener('input', () => autoResizeTextarea(infoIn, 10));
+
+    // Mail + кнопка копировать
+    const mailLbl = document.createElement('div');
+    mailLbl.className = 'field-label';
+    mailLbl.textContent = 'Mail';
+    const mailRow = document.createElement('div');
+    mailRow.className = 'ct-tel-edit-row';
+    const mailIn = document.createElement('input');
+    mailIn.className = 'input';
+    mailIn.value = row.mail || '';
+    const mailCp = document.createElement('button');
+    mailCp.className = 'btn sm';
+    mailCp.textContent = '📋';
+    mailCp.title = 'Копировать Email';
+    mailCp.onclick = () => {
+      if (mailIn.value.trim()) copyText(mailIn.value.trim(), 'Email скопирован');
     };
-
-    const siteIn = addField(body, 'Сайты / Соцсети (формат "ключ : значение")', 'textarea', siteObjToLines(siteObj), '', 4);
-    const infoIn = addField(body, 'Инфо', 'textarea', row.info || '', '', 6);
-    const mailIn = addField(body, 'Mail', 'input', row.mail || '');
+    mailRow.append(mailIn, mailCp);
+    body.append(mailLbl, mailRow);
 
     if (!isNew) {
       const updEl = document.createElement('div');
@@ -662,6 +751,13 @@ export async function init(api) {
 
     overlay.append(hdr, body, footer);
     document.body.appendChild(overlay);
+
+    autoResizeTextarea(siteIn, 10);
+    autoResizeTextarea(infoIn, 10);
+    requestAnimationFrame(() => {
+      autoResizeTextarea(siteIn, 10);
+      autoResizeTextarea(infoIn, 10);
+    });
 
     const close = () => {
       overlay.remove();
@@ -1110,25 +1206,24 @@ export async function init(api) {
       debounceTimer = setTimeout(() => runSearch(true), 250);
     });
 
-    // Динамические чипсы-фильтры по type
-    if (knownTypes.length > 0) {
-      const typesBox = document.createElement('div');
-      typesBox.className = 'ct-types-wrap';
-      for (const { tag, count } of knownTypes) {
-        typesBox.appendChild(renderChipElement(tag, {
-          active: searchState.types.has(tag),
-          clickable: true,
-          count,
-          onClick: () => {
-            if (searchState.types.has(tag)) searchState.types.delete(tag);
-            else searchState.types.add(tag);
-            renderMainScreen();
-            runSearch(true);
-          }
-        }));
-      }
-      searchPanel.appendChild(typesBox);
+    // Фильтры строго по 9 разрешённым тегам
+    const typesBox = document.createElement('div');
+    typesBox.className = 'ct-types-wrap';
+    for (const tag of ALLOWED_TAGS) {
+      const cnt = tagCountMap.has(tag) ? tagCountMap.get(tag) : null;
+      typesBox.appendChild(renderChipElement(tag, {
+        active: searchState.types.has(tag),
+        clickable: true,
+        count: cnt,
+        onClick: () => {
+          if (searchState.types.has(tag)) searchState.types.delete(tag);
+          else searchState.types.add(tag);
+          renderMainScreen();
+          runSearch(true);
+        }
+      }));
     }
+    searchPanel.appendChild(typesBox);
 
     const optRow = document.createElement('div');
     optRow.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:12px';
