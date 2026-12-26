@@ -174,8 +174,11 @@ function formatUtcToLocal(utcStr) {
 
 function autoResizeTextarea(ta, maxLines = 10) {
   if (!ta) return;
+  ta.rows = 1;
   const cs = getComputedStyle(ta);
-  const lh = parseFloat(cs.lineHeight) || (parseFloat(cs.fontSize) * 1.4) || 20;
+  const fs = parseFloat(cs.fontSize) || 14;
+  const lhRaw = parseFloat(cs.lineHeight);
+  const lh = Number.isFinite(lhRaw) ? lhRaw : fs * 1.4;
   const pad = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
   const brd = (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.borderBottomWidth) || 0);
   const maxH = Math.ceil(lh * maxLines + pad + brd);
@@ -752,12 +755,13 @@ export async function init(api) {
     overlay.append(hdr, body, footer);
     document.body.appendChild(overlay);
 
-    autoResizeTextarea(siteIn, 10);
-    autoResizeTextarea(infoIn, 10);
-    requestAnimationFrame(() => {
+    const resizeAll = () => {
       autoResizeTextarea(siteIn, 10);
       autoResizeTextarea(infoIn, 10);
-    });
+    };
+    resizeAll();
+    requestAnimationFrame(resizeAll);
+    setTimeout(resizeAll, 60);
 
     const close = () => {
       overlay.remove();

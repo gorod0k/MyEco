@@ -150,6 +150,10 @@
   gap: 10px;
 }
 
+.ct-overlay-body > * {
+  flex-shrink: 0;
+}
+
 .ct-overlay-footer {
   padding: 10px 12px;
   background: var(--surface);
@@ -202,8 +206,10 @@
 }
 
 .ct-auto-ta {
+  font: inherit;
   resize: none;
   line-height: 1.4;
+  flex-shrink: 0;
   overflow-x: hidden;
   overflow-y: auto;
 }
