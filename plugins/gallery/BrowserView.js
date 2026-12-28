@@ -1000,12 +1000,15 @@ export class BrowserView {
       title.textContent = item.name;
       info.appendChild(title);
 
+      let badges = null;
       if (!item.isDir) {
-        const badges = document.createElement('div');
-        badges.className = 'item-badges';
+        badges = document.createElement('div');
+        badges.className = 'item-badges item-badges-table';
         this.slots.renderInto('browser:item-badges', badges, { item, mode: 'table' });
-        if (badges.childNodes.length > 0) info.appendChild(badges);
+        if (badges.childNodes.length === 0) badges = null;
       }
+      if (badges) tr.classList.add('has-tags');
+
       wrap.append(icon, info);
       tdName.appendChild(wrap);
 
@@ -1019,6 +1022,21 @@ export class BrowserView {
 
       tr.append(tdName, tdSize, tdDate);
       tbody.appendChild(tr);
+
+      if (badges) {
+        const trTags = document.createElement('tr');
+        trTags.className = 'row-tags' + (st.selection.has(item.path) ? ' selected' : '');
+        trTags.dataset.itemPath = item.path;
+        if (tr.dataset.fileIdx !== undefined) {
+          trTags.dataset.fileIdx = tr.dataset.fileIdx;
+        }
+        const tdTags = document.createElement('td');
+        tdTags.colSpan = 3;
+        tdTags.className = 'row-tags-cell';
+        tdTags.appendChild(badges);
+        trTags.appendChild(tdTags);
+        tbody.appendChild(trTags);
+      }
     });
 
     this.attachContainerInteractions(tbody, items);

@@ -414,3 +414,40 @@
 .footer-line .footer-total-bold {
   margin-right: 6px;
 }
+
+
+.file-table tr.row-item.has-tags td {
+  border-bottom: none;
+  padding-bottom: 4px;
+}
+
+.file-table tr.row-item.has-tags.selected td {
+  box-shadow: inset 0 2px 0 var(--accent);
+}
+.file-table tr.row-item.has-tags.selected td:first-child {
+  box-shadow: inset 2px 2px 0 var(--accent);
+}
+.file-table tr.row-item.has-tags.selected td:last-child {
+  box-shadow: inset -2px 2px 0 var(--accent);
+}
+
+.file-table tr.row-tags {
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.file-table td.row-tags-cell {
+  padding: 0 8px 8px 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.file-table tr.row-tags.selected td.row-tags-cell {
+  background: var(--accent-dim);
+  box-shadow: inset 2px -2px 0 var(--accent), inset -2px 0 0 var(--accent);
+}
+
+.item-badges-table {
+  margin-top: 0;
+  flex-wrap: wrap;
+}

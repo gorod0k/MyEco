@@ -256,24 +256,17 @@ export async function init(api) {
   }, 20);
 
   // Бейджи тегов на файлах (только внутри Vault)
-  api.slots.register('browser:item-badges', ({ item, mode, cols }) => {
+  api.slots.register('browser:item-badges', ({ item }) => {
     if (!isVaultCurrent()) return null;
     const tags = item.tags || [];
     if (!tags.length) return null;
     const frag = document.createDocumentFragment();
-    const limit = mode === 'grid' && cols >= 4 ? 2 : 5;
-    tags.slice(0, limit).forEach((t) => {
+    tags.forEach((t) => {
       const s = document.createElement('span');
       s.className = 'tag-chip';
       s.textContent = t;
       frag.appendChild(s);
     });
-    if (tags.length > limit) {
-      const more = document.createElement('span');
-      more.className = 'tag-chip';
-      more.textContent = `+${tags.length - limit}`;
-      frag.appendChild(more);
-    }
     return frag;
   });
 
