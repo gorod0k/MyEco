@@ -275,6 +275,14 @@ export async function init(api) {
           if (!Array.isArray(cur.tags)) cur.tags = [];
           if (!cur.tags.some((t) => t.toLowerCase() === 'resized')) cur.tags.push('Resized');
 
+          api.events.emit('media:edited', {
+            oldPath,
+            oldName,
+            newPath: destPath,
+            newName: destName,
+            size: res.size,
+            mtime: res.mtime
+          });
           showAt(index);
           const curDir = api.store.get().currentPath;
           if (curDir) api.browser?.loadDir(curDir);

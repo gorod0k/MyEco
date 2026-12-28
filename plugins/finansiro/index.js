@@ -1115,6 +1115,28 @@ export async function init(api) {
     }
   });
 
+  api.events.on('media:edited', async (ev) => {
+    const oldPath = ev?.oldPath || '';
+    const oldName = ev?.oldName || '';
+    const newName = ev?.newName || '';
+    if (!oldName || !newName || oldName === newName) return;
+    if (!oldPath.startsWith(cfg.attachDir + '/')) return;
+    try {
+      await ensureDbOpen();
+      await api.native.call('db.execute', {
+        alias: DB_ALIAS,
+        sql: 'UPDATE finansiro SET attachment = ? WHERE attachment = ?',
+        params: [newName, oldName]
+      });
+      for (const op of operations) {
+        if (op.attachment === oldName) op.attachment = newName;
+      }
+      if (hostEl) renderMainScreen();
+    } catch (err) {
+      console.warn('Finansiro media:edited sync failed:', err);
+    }
+  });
+
   api.events.on('system:back', (ctx) => {
     if (!ctx.handled && closeActionMenu) {
       closeActionMenu();
