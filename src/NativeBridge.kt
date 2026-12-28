@@ -191,6 +191,18 @@ class NativeBridge(
                 params.getJSONArray("queries")
             )
 
+            "fin.getYears" -> dbManager.finGetYears(params.getString("alias"))
+            "fin.getData" -> dbManager.finGetData(
+                params.getString("alias"),
+                params.getString("year"),
+                params.optBoolean("showHidden", false)
+            )
+            "fin.add" -> dbManager.finAddOperation(params.getString("alias"), params)
+            "fin.update" -> dbManager.finUpdateOperation(params.getString("alias"), params)
+            "fin.delete" -> dbManager.finDeleteOperation(params.getString("alias"), params.getLong("id"))
+            "fin.bump" -> dbManager.finBumpOperation(params.getString("alias"), params.getLong("id"))
+            "fin.recalc" -> dbManager.finRecalculateFrom(params.getString("alias"), params.getLong("id"))
+
             "vault.startCompressService" -> {
                 val i = Intent(activity, VaultCompressService::class.java).apply {
                     action = VaultCompressService.ACTION_START

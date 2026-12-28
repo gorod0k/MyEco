@@ -25,6 +25,7 @@ import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.webkit.ConsoleMessage
+import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -116,6 +117,8 @@ class MainActivity : Activity(), NativeBridge.UiActions {
     private var pendingNotifyEvent: Pair<String, JSONObject>? = null
     private var initialized = false
     private val keepScreenTags = HashSet<String>()
+    private var fileChooserCallback: ValueCallback<Array<Uri>>? = null
+    private val REQ_FILE_CHOOSER = 1004
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
@@ -275,7 +278,22 @@ class MainActivity : Activity(), NativeBridge.UiActions {
         }
     }
 
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_FILE_CHOOSER) {
+            val cb = fileChooserCallback
+            fileChooserCallback = null
+            if (cb != null) {
+                val uris = WebChromeClient.FileChooserParams.parseResult(resultCode, data)
+                cb.onReceiveValue(uris)
+            }
+        }
+    }
+
     override fun onDestroy() {
+        fileChooserCallback?.onReceiveValue(null)
+        fileChooserCallback = null
         if (initialized) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && backCallback != null) {
                 onBackInvokedDispatcher.unregisterOnBackInvokedCallback(backCallback!!)
@@ -636,6 +654,27 @@ class MainActivity : Activity(), NativeBridge.UiActions {
         }
 
         wv.webChromeClient = object : WebChromeClient() {
+            override fun onShowFileChooser(
+                webView: WebView?,
+                filePathCallback: ValueCallback<Array<Uri>>?,
+                fileChooserParams: FileChooserParams?
+            ): Boolean {
+                fileChooserCallback?.onReceiveValue(null)
+                fileChooserCallback = filePathCallback
+                return try {
+                    val intent = fileChooserParams?.createIntent() ?: Intent(Intent.ACTION_GET_CONTENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = "*/*"
+                    }
+                    startActivityForResult(intent, REQ_FILE_CHOOSER)
+                    true
+                } catch (t: Throwable) {
+                    fileChooserCallback = null
+                    log("WARN", "onShowFileChooser: ${t.message}")
+                    false
+                }
+            }
+
             override fun onConsoleMessage(cm: ConsoleMessage): Boolean {
                 val lvl = cm.messageLevel().name
                 log("CONSOLE_${lvl}[$tabKey]", "${cm.message()} (${cm.sourceId()}:${cm.lineNumber()})")

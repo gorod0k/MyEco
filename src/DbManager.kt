@@ -581,6 +581,423 @@ class DbManager {
         JSONObject().put("matches", matchesOut)
     }
 
+    private fun ensureFinSchemaInternal(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS \"accounts\" (\"id\" INTEGER PRIMARY KEY AUTOINCREMENT, \"acc\" VARCHAR, \"val\" REAL, \"cur\" TEXT)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS \"finansiro\" (\"id\" INTEGER PRIMARY KEY AUTOINCREMENT, \"op\" VARCHAR, \"val\" REAL, \"date\" DATETIME, \"info\" VARCHAR, \"acc\" NUMERIC, \"balance\" REAL NOT NULL, \"attachment\" TEXT)")
+    }
+
+    private fun finCalcBalance(balance: Double, op: String, amount: Double): Double {
+        return when (op) {
+            "+", ">+" -> balance + amount
+            "-", ">-" -> balance - amount
+            "=" -> amount
+            else -> balance
+        }
+    }
+
+    private fun finGetPreviousBalance(db: SQLiteDatabase, accId: Long, date: String, id: Long?): Double {
+        val sql: String
+        val args: Array<String>
+        if (id == null) {
+            sql = "SELECT balance FROM finansiro WHERE acc = ? AND date <= ? AND op != 'i' ORDER BY date DESC, id DESC LIMIT 1"
+            args = arrayOf(accId.toString(), date)
+        } else {
+            sql = "SELECT balance FROM finansiro WHERE acc = ? AND (date < ? OR (date = ? AND id < ?)) AND op != 'i' ORDER BY date DESC, id DESC LIMIT 1"
+            args = arrayOf(accId.toString(), date, date, id.toString())
+        }
+        db.rawQuery(sql, args).use { c ->
+            return if (c.moveToFirst()) c.getDouble(0) else 0.0
+        }
+    }
+
+    private fun finRecalculateBalancesInternal(db: SQLiteDatabase, startOpId: Long) {
+        var date = ""
+        var accId = 0L
+        db.rawQuery("SELECT date, acc FROM finansiro WHERE id = ?", arrayOf(startOpId.toString())).use { c ->
+            require(c.moveToFirst()) { "Operation ID $startOpId not found" }
+            date = c.getString(0) ?: ""
+            accId = c.getLong(1)
+        }
+
+        var balance = finGetPreviousBalance(db, accId, date, startOpId)
+
+        val ops = ArrayList<Triple<Long, String, Pair<Double, Double>>>()
+        db.rawQuery(
+            "SELECT id, op, val, balance FROM finansiro WHERE acc = ? AND (date > ? OR (date = ? AND id >= ?)) ORDER BY date ASC, id ASC",
+            arrayOf(accId.toString(), date, date, startOpId.toString())
+        ).use { c ->
+            while (c.moveToNext()) {
+                ops.add(Triple(c.getLong(0), c.getString(1) ?: "", c.getDouble(2) to c.getDouble(3)))
+            }
+        }
+
+        val updStmt = db.compileStatement("UPDATE finansiro SET balance = ? WHERE id = ?")
+        try {
+            for ((opId, opType, pair) in ops) {
+                val (amount, oldBal) = pair
+                if (opType == "=" && opId != startOpId) {
+                    return
+                }
+                balance = finCalcBalance(balance, opType, amount)
+                if (oldBal != balance) {
+                    updStmt.bindDouble(1, balance)
+                    updStmt.bindLong(2, opId)
+                    updStmt.executeUpdateDelete()
+                }
+            }
+        } finally {
+            updStmt.close()
+        }
+
+        val accStmt = db.compileStatement("UPDATE accounts SET val = ? WHERE id = ?")
+        try {
+            accStmt.bindDouble(1, balance)
+            accStmt.bindLong(2, accId)
+            accStmt.executeUpdateDelete()
+        } finally {
+            accStmt.close()
+        }
+    }
+
+    suspend fun finGetYears(alias: String): JSONObject = withContext(dispatcherFor(alias)) {
+        val db = getEntry(alias).db
+        ensureFinSchemaInternal(db)
+        val years = LinkedHashSet<Int>()
+        val curYear = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)
+        years.add(curYear)
+        db.rawQuery("SELECT DISTINCT strftime('%Y', date) AS y FROM finansiro WHERE date IS NOT NULL ORDER BY y DESC", null).use { c ->
+            while (c.moveToNext()) {
+                c.getString(0)?.toIntOrNull()?.let { years.add(it) }
+            }
+        }
+        val arr = JSONArray()
+        years.sortedDescending().forEach { arr.put(it) }
+        JSONObject().put("years", arr)
+    }
+
+    suspend fun finGetData(alias: String, year: String, showHidden: Boolean): JSONObject = withContext(dispatcherFor(alias)) {
+        val db = getEntry(alias).db
+        ensureFinSchemaInternal(db)
+
+        val allAccounts = queryInternal(db, "SELECT * FROM accounts ORDER BY id", null)
+        val hiddenIds = HashSet<Long>()
+        val visibleAccounts = JSONArray()
+        for (i in 0 until allAccounts.length()) {
+            val acc = allAccounts.getJSONObject(i)
+            val name = acc.optString("acc", "")
+            val id = acc.getLong("id")
+            if (name.trimStart().startsWith("*")) {
+                hiddenIds.add(id)
+                if (showHidden) visibleAccounts.put(acc)
+            } else {
+                visibleAccounts.put(acc)
+            }
+        }
+
+        val allOps = queryInternal(
+            db,
+            "SELECT * FROM finansiro WHERE strftime('%Y', date) = ? ORDER BY date DESC, id DESC",
+            JSONArray().put(year)
+        )
+        val visibleOps = if (showHidden || hiddenIds.isEmpty()) {
+            allOps
+        } else {
+            JSONArray().apply {
+                for (i in 0 until allOps.length()) {
+                    val op = allOps.getJSONObject(i)
+                    val accId = op.optLong("acc", -1L)
+                    if (!hiddenIds.contains(accId)) put(op)
+                }
+            }
+        }
+
+        val hiddenArr = JSONArray()
+        hiddenIds.forEach { hiddenArr.put(it) }
+        JSONObject()
+            .put("accounts", visibleAccounts)
+            .put("operations", visibleOps)
+            .put("hiddenIds", hiddenArr)
+    }
+
+    suspend fun finAddOperation(alias: String, params: JSONObject): JSONObject = withContext(dispatcherFor(alias)) {
+        val db = getEntry(alias).db
+        ensureFinSchemaInternal(db)
+        val op = params.getString("op").trim()
+        require(op in setOf("+", "-", "=", ">", "i")) { "Недопустимая операция: $op" }
+        val accId = params.getLong("acc")
+        val amount = params.getDouble("val")
+        val date = params.getString("date").trim()
+        val info = params.optString("info", "").trim()
+        val attachment = if (params.isNull("attachment")) null else params.optString("attachment", "").ifBlank { null }
+
+        db.beginTransaction()
+        try {
+            val createdId: Long
+            if (op == ">") {
+                val toAccId = params.getLong("to_acc")
+                val toVal = params.getDouble("to_val")
+                val toRate = params.optDouble("to_rate", 1.0)
+
+                val checkAcc = queryInternal(db, "SELECT id FROM accounts WHERE id IN (?, ?)", JSONArray().put(accId).put(toAccId))
+                require(checkAcc.length() >= if (accId == toAccId) 1 else 2) { "Счёт не найден" }
+
+                val insStmt = db.compileStatement("INSERT INTO finansiro (op, val, date, info, acc, balance, attachment) VALUES (?, ?, ?, ?, ?, ?, ?)")
+                try {
+                    // Списание
+                    insStmt.clearBindings()
+                    insStmt.bindString(1, ">-")
+                    insStmt.bindDouble(2, amount)
+                    insStmt.bindString(3, date)
+                    insStmt.bindString(4, info)
+                    insStmt.bindLong(5, accId)
+                    insStmt.bindDouble(6, 0.0)
+                    if (attachment != null) insStmt.bindString(7, attachment) else insStmt.bindNull(7)
+                    val sourceId = insStmt.executeInsert()
+
+                    // Зачисление
+                    val rateText = if (toRate != 0.0 && toRate != 1.0) {
+                        val cleanRate = java.math.BigDecimal.valueOf(toRate).stripTrailingZeros().toPlainString()
+                        if (info.isNotEmpty()) "$info (rate $cleanRate)" else "(rate $cleanRate)"
+                    } else info
+
+                    insStmt.clearBindings()
+                    insStmt.bindString(1, ">+")
+                    insStmt.bindDouble(2, toVal)
+                    insStmt.bindString(3, date)
+                    insStmt.bindString(4, rateText)
+                    insStmt.bindLong(5, toAccId)
+                    insStmt.bindDouble(6, 0.0)
+                    if (attachment != null) insStmt.bindString(7, attachment) else insStmt.bindNull(7)
+                    val destId = insStmt.executeInsert()
+
+                    finRecalculateBalancesInternal(db, sourceId)
+                    finRecalculateBalancesInternal(db, destId)
+                    createdId = sourceId
+                } finally {
+                    insStmt.close()
+                }
+            } else {
+                val checkAcc = queryInternal(db, "SELECT id FROM accounts WHERE id = ?", JSONArray().put(accId))
+                require(checkAcc.length() > 0) { "Счёт #$accId не найден" }
+
+                val initBal = if (op == "=") amount else 0.0
+                val insStmt = db.compileStatement("INSERT INTO finansiro (op, val, date, info, acc, balance, attachment) VALUES (?, ?, ?, ?, ?, ?, ?)")
+                try {
+                    insStmt.bindString(1, op)
+                    insStmt.bindDouble(2, amount)
+                    insStmt.bindString(3, date)
+                    insStmt.bindString(4, info)
+                    insStmt.bindLong(5, accId)
+                    insStmt.bindDouble(6, initBal)
+                    if (attachment != null) insStmt.bindString(7, attachment) else insStmt.bindNull(7)
+                    createdId = insStmt.executeInsert()
+                } finally {
+                    insStmt.close()
+                }
+                finRecalculateBalancesInternal(db, createdId)
+            }
+            db.setTransactionSuccessful()
+            JSONObject().put("ok", true).put("id", createdId)
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    suspend fun finUpdateOperation(alias: String, params: JSONObject): JSONObject = withContext(dispatcherFor(alias)) {
+        val db = getEntry(alias).db
+        val id = params.getLong("id")
+        val newOp = params.getString("op").trim()
+        val amount = params.getDouble("val")
+        val newDate = params.getString("date").trim()
+        val info = params.optString("info", "").trim()
+        val newAcc = params.getLong("acc")
+        val attachment = if (params.isNull("attachment")) null else params.optString("attachment", "").ifBlank { null }
+
+        val oldRows = queryInternal(db, "SELECT op, acc, date FROM finansiro WHERE id = ?", JSONArray().put(id))
+        require(oldRows.length() > 0) { "Операция #$id не найдена" }
+        val oldRow = oldRows.getJSONObject(0)
+        val oldOp = oldRow.getString("op")
+        val oldAcc = oldRow.getLong("acc")
+        val oldDate = oldRow.getString("date")
+        val accChanged = newAcc != oldAcc
+
+        if (accChanged) {
+            val blocked = setOf("=", ">-", ">+")
+            require(oldOp !in blocked && newOp !in blocked) {
+                "Изменение счёта для операций '=', '>-' и '>+' не поддерживается"
+            }
+            val chk = queryInternal(db, "SELECT id FROM accounts WHERE id = ?", JSONArray().put(newAcc))
+            require(chk.length() > 0) { "Счёт #$newAcc не найден" }
+        }
+
+        db.beginTransaction()
+        try {
+            val sql = if (newOp == "=") {
+                "UPDATE finansiro SET op=?, val=?, date=?, info=?, acc=?, attachment=?, balance=? WHERE id=?"
+            } else {
+                "UPDATE finansiro SET op=?, val=?, date=?, info=?, acc=?, attachment=? WHERE id=?"
+            }
+            val updStmt = db.compileStatement(sql)
+            try {
+                updStmt.bindString(1, newOp)
+                updStmt.bindDouble(2, amount)
+                updStmt.bindString(3, newDate)
+                updStmt.bindString(4, info)
+                updStmt.bindLong(5, newAcc)
+                if (attachment != null) updStmt.bindString(6, attachment) else updStmt.bindNull(6)
+                if (newOp == "=") {
+                    updStmt.bindDouble(7, amount)
+                    updStmt.bindLong(8, id)
+                } else {
+                    updStmt.bindLong(7, id)
+                }
+                updStmt.executeUpdateDelete()
+            } finally {
+                updStmt.close()
+            }
+
+            if (accChanged) {
+                finRecalculateBalancesInternal(db, id)
+                val nextOld = queryInternal(
+                    db,
+                    "SELECT id FROM finansiro WHERE acc = ? AND (date > ? OR (date = ? AND id > ?)) ORDER BY date ASC, id ASC LIMIT 1",
+                    JSONArray().put(oldAcc).put(oldDate).put(oldDate).put(id)
+                )
+                if (nextOld.length() > 0) {
+                    finRecalculateBalancesInternal(db, nextOld.getJSONObject(0).getLong("id"))
+                } else {
+                    val prevBal = finGetPreviousBalance(db, oldAcc, oldDate, id)
+                    val accStmt = db.compileStatement("UPDATE accounts SET val = ? WHERE id = ?")
+                    try {
+                        accStmt.bindDouble(1, prevBal)
+                        accStmt.bindLong(2, oldAcc)
+                        accStmt.executeUpdateDelete()
+                    } finally {
+                        accStmt.close()
+                    }
+                }
+            } else if (oldDate.take(10) != newDate.take(10)) {
+                val oldDay = oldDate.take(10)
+                val newDay = newDate.take(10)
+                val minDate = if (oldDay < newDay) oldDay else newDay
+                val firstInRange = queryInternal(
+                    db,
+                    "SELECT id FROM finansiro WHERE acc = ? AND date >= ? ORDER BY date ASC, id ASC LIMIT 1",
+                    JSONArray().put(newAcc).put(minDate)
+                )
+                if (firstInRange.length() > 0) {
+                    finRecalculateBalancesInternal(db, firstInRange.getJSONObject(0).getLong("id"))
+                } else {
+                    finRecalculateBalancesInternal(db, id)
+                }
+            } else {
+                finRecalculateBalancesInternal(db, id)
+            }
+
+            db.setTransactionSuccessful()
+            JSONObject().put("ok", true).put("id", id)
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    suspend fun finDeleteOperation(alias: String, id: Long): JSONObject = withContext(dispatcherFor(alias)) {
+        val db = getEntry(alias).db
+        val oldRows = queryInternal(db, "SELECT acc, date FROM finansiro WHERE id = ?", JSONArray().put(id))
+        require(oldRows.length() > 0) { "Операция #$id не найдена" }
+        val accId = oldRows.getJSONObject(0).getLong("acc")
+        val opDate = oldRows.getJSONObject(0).getString("date")
+
+        db.beginTransaction()
+        try {
+            val delStmt = db.compileStatement("DELETE FROM finansiro WHERE id = ?")
+            try {
+                delStmt.bindLong(1, id)
+                delStmt.executeUpdateDelete()
+            } finally {
+                delStmt.close()
+            }
+
+            val nextRows = queryInternal(
+                db,
+                "SELECT id FROM finansiro WHERE acc = ? AND (date > ? OR (date = ? AND id > ?)) ORDER BY date ASC, id ASC LIMIT 1",
+                JSONArray().put(accId).put(opDate).put(opDate).put(id)
+            )
+            if (nextRows.length() > 0) {
+                finRecalculateBalancesInternal(db, nextRows.getJSONObject(0).getLong("id"))
+            } else {
+                val newAccBal = finGetPreviousBalance(db, accId, opDate, id)
+                val accStmt = db.compileStatement("UPDATE accounts SET val = ? WHERE id = ?")
+                try {
+                    accStmt.bindDouble(1, newAccBal)
+                    accStmt.bindLong(2, accId)
+                    accStmt.executeUpdateDelete()
+                } finally {
+                    accStmt.close()
+                }
+            }
+            db.setTransactionSuccessful()
+            JSONObject().put("ok", true)
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    suspend fun finBumpOperation(alias: String, id: Long): JSONObject = withContext(dispatcherFor(alias)) {
+        val db = getEntry(alias).db
+        val oldRows = queryInternal(db, "SELECT acc, date FROM finansiro WHERE id = ?", JSONArray().put(id))
+        require(oldRows.length() > 0) { "Операция #$id не найдена" }
+        val accId = oldRows.getJSONObject(0).getLong("acc")
+        val opDate = oldRows.getJSONObject(0).optString("date", "")
+
+        db.beginTransaction()
+        try {
+            val insStmt = db.compileStatement("INSERT INTO finansiro (op, val, date, info, acc, balance, attachment) SELECT op, val, date, info, acc, balance, attachment FROM finansiro WHERE id = ?")
+            val newId: Long
+            try {
+                insStmt.bindLong(1, id)
+                newId = insStmt.executeInsert()
+            } finally {
+                insStmt.close()
+            }
+
+            val delStmt = db.compileStatement("DELETE FROM finansiro WHERE id = ?")
+            try {
+                delStmt.bindLong(1, id)
+                delStmt.executeUpdateDelete()
+            } finally {
+                delStmt.close()
+            }
+
+            val day = opDate.take(10)
+            val startRows = queryInternal(
+                db,
+                "SELECT id FROM finansiro WHERE acc = ? AND date >= ? ORDER BY date ASC, id ASC LIMIT 1",
+                JSONArray().put(accId).put(day)
+            )
+            if (startRows.length() > 0) {
+                finRecalculateBalancesInternal(db, startRows.getJSONObject(0).getLong("id"))
+            }
+            db.setTransactionSuccessful()
+            JSONObject().put("ok", true).put("newId", newId)
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    suspend fun finRecalculateFrom(alias: String, id: Long): JSONObject = withContext(dispatcherFor(alias)) {
+        val db = getEntry(alias).db
+        db.beginTransaction()
+        try {
+            finRecalculateBalancesInternal(db, id)
+            db.setTransactionSuccessful()
+            JSONObject().put("ok", true)
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+
     fun listOpen(): JSONArray {
         val arr = JSONArray()
         dbs.forEach { (alias, entry) ->
