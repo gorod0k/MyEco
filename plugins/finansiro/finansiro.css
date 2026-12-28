@@ -74,19 +74,19 @@
   top: 52px;
   z-index: 15;
   background: var(--bg);
-  color: var(--muted);
-  font-size: 12px;
+  color: #cbd5e1;
+  font-size: 15px;
   font-weight: 700;
+  text-align: center;
   text-transform: uppercase;
-  letter-spacing: 0.6px;
-  padding: 6px 4px 4px 4px;
-  border-bottom: 1px solid var(--border);
+  letter-spacing: 0.8px;
+  padding: 10px 4px 4px 4px;
 }
 
 .fin-card {
   background: var(--surface);
   border: 1px solid var(--border);
-  border-left-width: 4px;
+  border-left-width: 7px;
   border-radius: 8px;
   overflow: hidden;
   user-select: none;
@@ -131,10 +131,11 @@
 }
 
 .fin-col-day {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--muted);
-  min-width: 20px;
+  font-size: 14px;
+  font-weight: 700;
+  color: #cbd5e1;
+  min-width: 26px;
+  text-align: center;
 }
 
 .fin-col-acc {
@@ -143,8 +144,10 @@
 }
 
 .fin-col-op {
-  font-weight: 700;
-  min-width: 18px;
+  font-size: 16px;
+  font-weight: 800;
+  line-height: 1;
+  min-width: 26px;
   text-align: center;
 }
 
@@ -220,10 +223,22 @@
 }
 
 .fin-fab-btn {
-  padding: 10px 14px;
+  padding: 6px 10px;
   border-radius: 999px;
-  font-size: 16px;
+  font-size: 15px;
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.55);
+  backdrop-filter: blur(6px);
+}
+
+.fin-fab-acc {
+  background: rgba(23, 26, 33, 0.78);
+  border-color: rgba(255, 255, 255, 0.14);
+}
+
+.fin-fab-add {
+  background: rgba(23, 37, 84, 0.72);
+  border-color: rgba(59, 130, 246, 0.55);
+  color: #dbeafe;
 }
 
 .fin-op-radios {

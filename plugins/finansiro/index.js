@@ -212,17 +212,52 @@ export async function init(api) {
     return fallback[Number(accId)] || '❓';
   }
 
-  async function openAttachment(fileName) {
-    if (!fileName) return;
+  async function resolveAndSyncAttachment(item) {
+    const fileName = item?.attachment;
+    if (!fileName) return null;
     const fullPath = `${cfg.attachDir}/${fileName}`;
     const st = await api.native.call('fs.stat', { path: fullPath });
-    if (!st.exists) {
-      api.native.call('system.toast', { text: `Файл не найден: ${fullPath}` });
+    if (st.exists) return fileName;
+
+    const dot = fileName.lastIndexOf('.');
+    const stem = dot > 0 ? fileName.slice(0, dot) : fileName;
+    const avifName = `${stem}.avif`;
+    if (avifName !== fileName) {
+      const avifSt = await api.native.call('fs.stat', { path: `${cfg.attachDir}/${avifName}` });
+      if (avifSt.exists) {
+        try {
+          await ensureDbOpen();
+          await api.native.call('db.execute', {
+            alias: DB_ALIAS,
+            sql: 'UPDATE finansiro SET attachment = ? WHERE id = ? OR attachment = ?',
+            params: [avifName, item.id, fileName]
+          });
+          for (const op of operations) {
+            if (op.id === item.id || op.attachment === fileName) {
+              op.attachment = avifName;
+            }
+          }
+          if (hostEl) renderMainScreen();
+        } catch (err) {
+          console.warn('Sync avif attachment failed:', err);
+        }
+        return avifName;
+      }
+    }
+    return null;
+  }
+
+  async function openAttachment(item) {
+    if (!item?.attachment) return;
+    const resolvedName = await resolveAndSyncAttachment(item);
+    if (!resolvedName) {
+      api.native.call('system.toast', { text: `Файл не найден: ${cfg.attachDir}/${item.attachment}` });
       return;
     }
-    const ext = fileName.includes('.') ? fileName.split('.').pop().toLowerCase() : '';
+    const fullPath = `${cfg.attachDir}/${resolvedName}`;
+    const ext = resolvedName.includes('.') ? resolvedName.split('.').pop().toLowerCase() : '';
     if (IMAGE_EXTS.has(ext) && api.viewer) {
-      api.viewer.open({ name: fileName, path: fullPath }, [{ name: fileName, path: fullPath }]);
+      api.viewer.open({ name: resolvedName, path: fullPath }, [{ name: resolvedName, path: fullPath }]);
     } else {
       api.native.call('system.openExternal', { path: fullPath });
     }
@@ -362,8 +397,11 @@ export async function init(api) {
     };
   }
 
-  function openOperationModal(mode = 'add', initialData = {}) {
+  async function openOperationModal(mode = 'add', initialData = {}) {
     closeOpModal?.();
+    if (mode === 'edit' && initialData?.attachment) {
+      await resolveAndSyncAttachment(initialData);
+    }
 
     const today = new Date().toISOString().slice(0, 10);
     const form = mode === 'add'
@@ -943,7 +981,7 @@ export async function init(api) {
           a.onclick = (e) => {
             e.preventDefault();
             e.stopPropagation();
-            openAttachment(item.attachment);
+            openAttachment(item);
           };
         });
 
@@ -974,7 +1012,6 @@ export async function init(api) {
             pressTimer = null;
             if (moved) return;
             suppressClick = true;
-            highlightedRowId = item.id;
             try { navigator.vibrate?.(25); } catch (_) {}
             openOperationActionMenu(item, canBump);
           }, 420);
@@ -998,8 +1035,6 @@ export async function init(api) {
           if (suppressClick) {
             suppressClick = false;
             e.preventDefault();
-          } else {
-            highlightedRowId = item.id;
           }
         });
 
@@ -1010,6 +1045,10 @@ export async function init(api) {
         requestAnimationFrame(() => {
           highlightedEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
         });
+        setTimeout(() => {
+          highlightedRowId = null;
+          highlightedEl.classList.remove('highlight');
+        }, 2200);
       }
     }
 
@@ -1019,8 +1058,8 @@ export async function init(api) {
     const fab = document.createElement('div');
     fab.className = 'fin-fab-bottom';
     fab.innerHTML = `
-      <button class="btn fin-fab-btn" id="fin-btn-acc" title="Счета">💼</button>
-      <button class="btn primary fin-fab-btn" id="fin-btn-add" title="Добавить операцию">💰</button>
+      <button class="btn fin-fab-btn fin-fab-acc" id="fin-btn-acc" title="Счета">💼</button>
+      <button class="btn fin-fab-btn fin-fab-add" id="fin-btn-add" title="Добавить операцию">💰</button>
     `;
     fab.querySelector('#fin-btn-acc').onclick = openAccountsModal;
     fab.querySelector('#fin-btn-add').onclick = () => openOperationModal('add');
@@ -1044,6 +1083,7 @@ export async function init(api) {
     },
     unmount: () => {
       savedScrollY = window.scrollY || 0;
+      highlightedRowId = null;
       hostEl = null;
     }
   });
