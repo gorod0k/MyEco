@@ -107,6 +107,7 @@ class MainActivity : Activity(), NativeBridge.UiActions {
     private val webViews = LinkedHashMap<String, WebView>()
     private val webViewLoaded = HashMap<String, Boolean>()
     private val webViewDarkMode = HashMap<String, Boolean>()
+    private val webViewDesktopUa = HashMap<String, Boolean>()
     private var activeTabKey = "core"
     private var coreLoadFailed = false
 
@@ -600,6 +601,10 @@ class MainActivity : Activity(), NativeBridge.UiActions {
             displayZoomControls = false
             cacheMode = WebSettings.LOAD_DEFAULT
             textZoom = configManager.load().fontZoom
+
+            if (webViewDesktopUa[tabKey] == true) {
+                userAgentString = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+            }
         }
         applyDarkModeInternal(wv, webViewDarkMode[tabKey] == true)
 
@@ -737,15 +742,17 @@ class MainActivity : Activity(), NativeBridge.UiActions {
         }
     }
 
-    override fun openWebViewTab(id: String, url: String, hidden: Boolean, darkMode: Boolean) {
+    override fun openWebViewTab(id: String, url: String, hidden: Boolean, darkMode: Boolean, desktopUa: Boolean) {
         webViewDarkMode[id] = darkMode
+        webViewDesktopUa[id] = desktopUa // <-- ДОБАВИТЬ ЭТУ СТРОКУ
+        
         val existed = webViews.containsKey(id)
         val wv = getOrCreateWebView(id)
         applyDarkModeInternal(wv, darkMode)
         if (!hidden) showWebViewTab(id)
         if (!existed || wv.url == null) {
             webViewLoaded[id] = false
-            log("INFO", "Opening tab [$id] (hidden=$hidden, dark=$darkMode): $url")
+            log("INFO", "Opening tab [$id] (hidden=$hidden, dark=$darkMode, desktopUa=$desktopUa): $url")
             wv.loadUrl(url)
         }
     }
