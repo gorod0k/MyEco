@@ -16,12 +16,10 @@ const WA_ONE_COL_CSS = `
 }
 `;
 
-// Скрипт для маскировки WebView под десктопный браузер
 const DESKTOP_SPOOF_JS = `
   try {
     Object.defineProperty(navigator, 'platform', { get: () => 'Win32' });
     Object.defineProperty(navigator, 'maxTouchPoints', { get: () => 0 });
-    Object.defineProperty(navigator, 'userAgent', { get: () => 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36' });
   } catch(e) {}
 `;
 
@@ -72,10 +70,10 @@ export async function init(api) {
 
   function buildWebViewOptions() {
     return {
-      external: false, // Исправлено: предотвращает перехват внешним браузером
-      desktopUa: true,
+      external: false,
+      desktopUa: true, // <-- Теперь это будет обработано нативным кодом!
       wideViewport: true,
-      injectJs: DESKTOP_SPOOF_JS, // Внедрение маскировки под ПК
+      injectJs: DESKTOP_SPOOF_JS,
       injectCss: cfg.oneColumnCss ? WA_ONE_COL_CSS : '',
       logFilePath: cfg.enableWaLog ? normalizeLogPath(cfg.waLogPath) : ''
     };
@@ -126,13 +124,7 @@ export async function init(api) {
           const isPrivate = segs.some((s) => s.toLowerCase() === 'private');
           const shortSub = sub.replace('WhatsApp ', '') + (isPrivate ? '/Private' : '');
 
-          found.push({
-            ...item,
-            ext,
-            kind,
-            shortSub,
-            isPrivate
-          });
+          found.push({ ...item, ext, kind, shortSub, isPrivate });
         }
       }
 
@@ -164,19 +156,14 @@ export async function init(api) {
       return;
     }
 
-    const visible = activeFilter === 'all'
-      ? mediaItems
-      : mediaItems.filter((x) => x.kind === activeFilter);
-
+    const visible = activeFilter === 'all' ? mediaItems : mediaItems.filter((x) => x.kind === activeFilter);
     if (countEl) countEl.textContent = `Найдено: ${visible.length}`;
-
     if (visible.length === 0) {
       listEl.innerHTML = `<div class="empty-state">Файлов нет</div>`;
       return;
     }
 
     const imageList = visible.filter((x) => x.kind === 'image');
-
     listEl.innerHTML = '';
     visible.slice(0, 500).forEach((item) => {
       const row = document.createElement('div');
@@ -208,7 +195,6 @@ export async function init(api) {
           api.native.call('system.openExternal', { path: item.path });
         }
       };
-
       listEl.appendChild(row);
     });
   }
@@ -256,6 +242,7 @@ export async function init(api) {
     }
   });
 
+  // Регистрация экрана WhatsApp
   api.screens.register({
     id: 'wa',
     title: 'WhatsApp',
@@ -266,6 +253,7 @@ export async function init(api) {
     webviewOptions: buildWebViewOptions()
   });
 
+  // Регистрация экрана WA Медиа
   api.screens.register({
     id: 'wa_media',
     title: 'WA Медиа',
@@ -303,8 +291,6 @@ export async function init(api) {
       if (mediaItems.length === 0) scanWaMedia();
       else renderMediaList();
     },
-    unmount: () => {
-      activeHost = null;
-    }
+    unmount: () => { activeHost = null; }
   });
 }
