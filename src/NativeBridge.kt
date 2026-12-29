@@ -332,8 +332,12 @@ class NativeBridge(
                 val url = params.getString("url")
                 val hidden = params.optBoolean("hidden", false)
                 val darkMode = params.optBoolean("darkMode", false)
-                val desktopUa = params.optBoolean("desktopUa", false)
-                webView.post { uiActions.openWebViewTab(targetId, url, hidden, darkMode) }
+
+                // Ищем desktopUa на верхнем уровне ИЛИ внутри объекта options
+                val options = params.optJSONObject("options")
+                val desktopUa = params.optBoolean("desktopUa", options?.optBoolean("desktopUa", false) ?: false)
+                
+                webView.post { uiActions.openWebViewTab(targetId, url, hidden, darkMode, desktopUa) }
                 JSONObject().put("ok", true)
             }
             "webview.show" -> {
