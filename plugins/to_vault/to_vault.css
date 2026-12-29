@@ -87,7 +87,7 @@
   gap: 6px;
 }
 .tv-file-row:last-child { border-bottom: none; }
-.tv-file-row.skipped { opacity: 0.5; }
+.tv-file-row.skipped { opacity: 0.45; color: #6e7681; }
 
 .tv-name-wrap {
   display: flex;

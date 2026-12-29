@@ -225,3 +225,59 @@ button, input, select {
   border-color: var(--danger);
   color: #fff;
 }
+
+/* Явный серый вид для неактивных элементов во всех модулях */
+button:disabled,
+.btn:disabled {
+  opacity: 0.42 !important;
+  background: var(--surface-2) !important;
+  border-color: var(--border) !important;
+  color: #6e7681 !important;
+  cursor: not-allowed;
+  pointer-events: none;
+}
+
+input:disabled,
+textarea:disabled,
+select:disabled,
+.input:disabled {
+  background: #12151b !important;
+  border-color: #222733 !important;
+  color: #6e7681 !important;
+  opacity: 0.58 !important;
+  cursor: not-allowed;
+}
+
+input[type="checkbox"]:disabled,
+input[type="radio"]:disabled {
+  opacity: 0.35 !important;
+  filter: grayscale(1);
+  cursor: not-allowed;
+}
+
+input:disabled + span,
+label:has(> input:disabled) {
+  color: #6e7681 !important;
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.tg-spinner {
+  width: 14px;
+  height: 14px;
+  border: 2px solid rgba(255, 255, 255, 0.25);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  display: inline-block;
+  animation: myeco-spin 0.75s linear infinite;
+}
+
+.tg-spinner.lg {
+  width: 28px;
+  height: 28px;
+  border-width: 3px;
+}
+
+@keyframes myeco-spin {
+  to { transform: rotate(360deg); }
+}

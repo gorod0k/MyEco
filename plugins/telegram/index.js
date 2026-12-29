@@ -123,9 +123,86 @@ export async function init(api) {
     };
   }
 
+  function updatePollingUi() {
+    if (!activeScreenHost) return;
+    const btn = activeScreenHost.querySelector('#tg-refresh');
+    if (btn) {
+      btn.disabled = isPolling;
+      btn.innerHTML = isPolling
+        ? `<span class="tg-spinner"></span> <span>Загрузка...</span>`
+        : `<span>↻ Проверить</span>`;
+    }
+    if (feed.length === 0) renderFeed();
+  }
+
+  async function copyToClipboard(text) {
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch (_) {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.cssText = 'position:fixed;opacity:0;left:-9999px';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+    }
+    api.native.call('system.toast', { text: 'Скопировано' });
+  }
+
+  function attachLongPressCopy(card, textToCopy) {
+    if (!textToCopy) return;
+    let timer = null;
+    let startX = 0;
+    let startY = 0;
+    let moved = false;
+
+    const clear = () => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+    };
+
+    card.addEventListener('touchstart', (e) => {
+      if (e.touches.length !== 1 || e.target.closest('button, a, input')) return;
+      const t = e.touches[0];
+      startX = t.clientX;
+      startY = t.clientY;
+      moved = false;
+      clear();
+      timer = setTimeout(() => {
+        timer = null;
+        if (moved) return;
+        try { navigator.vibrate?.(20); } catch (_) {}
+        const prevBg = card.style.background;
+        card.style.background = 'rgba(59, 130, 246, 0.32)';
+        setTimeout(() => { card.style.background = prevBg; }, 220);
+        copyToClipboard(textToCopy);
+      }, 420);
+    }, { passive: true });
+
+    card.addEventListener('touchmove', (e) => {
+      if (moved || e.touches.length !== 1) {
+        clear();
+        return;
+      }
+      const t = e.touches[0];
+      if (Math.hypot(t.clientX - startX, t.clientY - startY) > 10) {
+        moved = true;
+        clear();
+      }
+    }, { passive: true });
+
+    card.addEventListener('touchend', clear, { passive: true });
+    card.addEventListener('touchcancel', clear, { passive: true });
+    card.addEventListener('contextmenu', (e) => e.preventDefault());
+  }
+
   async function pollUpdates(silent = true) {
     if (isPolling || !cfg.botToken || !cfg.chatId) return;
     isPolling = true;
+    updatePollingUi();
     try {
       const q = lastUpdateId > 0 ? `?offset=${lastUpdateId + 1}&timeout=0` : '?timeout=0';
       const updates = await tgCall(`getUpdates${q}`);
@@ -143,6 +220,7 @@ export async function init(api) {
       if (!silent) api.native.call('system.toast', { text: 'TG: ' + err.message });
     } finally {
       isPolling = false;
+      updatePollingUi();
     }
   }
 
@@ -250,7 +328,11 @@ export async function init(api) {
       return;
     }
     if (feed.length === 0) {
-      listEl.innerHTML = `<div class="empty-state">Сообщений пока нет. Нажмите «↻ Проверить» или напишите ниже.</div>`;
+      if (isPolling) {
+        listEl.innerHTML = `<div class="empty-state" style="display:flex;flex-direction:column;align-items:center;gap:10px"><span class="tg-spinner lg"></span><span>Загрузка сообщений...</span></div>`;
+      } else {
+        listEl.innerHTML = `<div class="empty-state">Сообщений пока нет. Нажмите «↻ Проверить» или напишите ниже.</div>`;
+      }
       return;
     }
 
@@ -269,6 +351,9 @@ export async function init(api) {
         align-self: ${isOut ? 'flex-end' : 'flex-start'};
         max-width: 92%;
         min-width: 55%;
+        user-select: none;
+        -webkit-user-select: none;
+        -webkit-touch-callout: none;
       `;
 
       const timeStr = api.format.formatDate(item.ts);
@@ -307,6 +392,7 @@ export async function init(api) {
         card.appendChild(fRow);
       }
 
+      attachLongPressCopy(card, item.text || item.file?.name || '');
       listEl.appendChild(card);
     });
     listEl.scrollTop = listEl.scrollHeight;
@@ -455,7 +541,7 @@ export async function init(api) {
           </div>
           <div id="tg-feed" style="flex:1;overflow-y:auto;padding:10px;display:flex;flex-direction:column;gap:8px"></div>
           <div style="background:var(--surface);border-top:1px solid var(--border);padding:8px 10px;display:flex;gap:8px;align-items:flex-end">
-            <textarea class="input" id="tg-msg-input" rows="1" placeholder="Сообщение в Telegram..." style="flex:1;resize:none;max-height:110px"></textarea>
+            <textarea class="input" id="tg-msg-input" rows="1" placeholder="Сообщение в Telegram..." style="flex:1;resize:none;overflow-y:hidden;line-height:1.35"></textarea>
             <button class="btn primary" id="tg-msg-send" style="height:36px">${TG_SVG()}</button>
           </div>
         </div>
@@ -464,6 +550,22 @@ export async function init(api) {
       const inputEl = host.querySelector('#tg-msg-input');
       const sendBtn = host.querySelector('#tg-msg-send');
 
+      const autoResizeInput = () => {
+        const vpH = window.visualViewport?.height || window.innerHeight || 600;
+        const maxH = Math.max(110, Math.round(vpH * 0.5));
+        inputEl.style.height = 'auto';
+        inputEl.style.maxHeight = `${maxH}px`;
+        const nextH = Math.min(inputEl.scrollHeight, maxH);
+        inputEl.style.height = `${nextH}px`;
+        inputEl.style.overflowY = inputEl.scrollHeight > maxH ? 'auto' : 'hidden';
+      };
+
+      inputEl.addEventListener('input', autoResizeInput);
+      inputEl.addEventListener('paste', () => setTimeout(autoResizeInput, 0));
+      const onVpResize = () => autoResizeInput();
+      window.visualViewport?.addEventListener('resize', onVpResize);
+      host._tgCleanup = () => window.visualViewport?.removeEventListener('resize', onVpResize);
+
       const doSend = async () => {
         const txt = inputEl.value;
         if (!txt.trim()) return;
@@ -471,6 +573,7 @@ export async function init(api) {
         try {
           await sendTextMessage(txt);
           inputEl.value = '';
+          autoResizeInput();
         } catch (err) {
           api.native.call('system.toast', { text: 'Ошибка отправки: ' + err.message });
         } finally {
@@ -485,6 +588,7 @@ export async function init(api) {
         renderFeed();
       };
 
+      autoResizeInput();
       renderFeed();
       pollUpdates(true);
       pollTimer = setInterval(() => {
@@ -494,6 +598,7 @@ export async function init(api) {
     unmount: () => {
       clearInterval(pollTimer);
       pollTimer = null;
+      activeScreenHost?._tgCleanup?.();
       activeScreenHost = null;
     }
   });
