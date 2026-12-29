@@ -28,22 +28,9 @@ async function ensureDb() {
 }
 
 async function ensureAuxTables() {
-  await window.Native.call('db.transaction', {
+  await window.Native.call('db.execute', {
     alias: DB_ALIAS,
-    statements: [
-      { sql: 'CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)' },
-      {
-        sql: `CREATE TABLE IF NOT EXISTS reminders (
-          id INTEGER PRIMARY KEY AUTOINCREMENT,
-          text TEXT NOT NULL,
-          target_date INTEGER NOT NULL,
-          advance_seconds INTEGER DEFAULT 0,
-          recurrence TEXT DEFAULT NULL,
-          snoozed_until INTEGER DEFAULT NULL,
-          status INTEGER DEFAULT 0
-        )`
-      }
-    ]
+    sql: 'CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)'
   });
 }
 
@@ -55,16 +42,6 @@ function localYmd(tsSec = null) {
   const d = tsSec ? new Date(tsSec * 1000) : new Date();
   const p = (n) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
-}
-
-function addRecurrence(tsSec, unit) {
-  const d = new Date(tsSec * 1000);
-  if (unit === 'day') d.setDate(d.getDate() + 1);
-  else if (unit === 'week') d.setDate(d.getDate() + 7);
-  else if (unit === 'month') d.setMonth(d.getMonth() + 1);
-  else if (unit === 'year') d.setFullYear(d.getFullYear() + 1);
-  else return tsSec;
-  return Math.floor(d.getTime() / 1000);
 }
 
 async function dailyBackup() {
@@ -308,129 +285,6 @@ async function dispatchAction(action, p) {
       text: JSON.stringify(data, null, 2)
     });
     return { status: 'ok', file: filename };
-  }
-
-  if (action.startsWith('reminders_')) {
-    await ensureAuxTables();
-  }
-
-  if (action === 'reminders_check') {
-    const now = nowSec();
-    const res = await window.Native.call('db.query', {
-      alias: DB_ALIAS,
-      sql: `SELECT * FROM reminders WHERE status = 0
-            AND (target_date - advance_seconds) <= ?
-            AND (snoozed_until IS NULL OR snoozed_until <= ?)`,
-      params: [now, now]
-    });
-    return res.rows || [];
-  }
-
-  if (action === 'reminders_list') {
-    const res = await window.Native.call('db.query', {
-      alias: DB_ALIAS,
-      sql: 'SELECT * FROM reminders ORDER BY status ASC, target_date ASC'
-    });
-    return res.rows || [];
-  }
-
-  if (action === 'reminders_save') {
-    const id = parseInt(p.id || '0', 10);
-    const text = String(p.text || '').trim();
-    const targetDate = parseInt(p.target_date || '0', 10);
-    const advance = parseInt(p.advance_seconds || '0', 10);
-    const recurrence = p.recurrence ? String(p.recurrence) : null;
-    if (text && targetDate) {
-      if (id > 0) {
-        await window.Native.call('db.execute', {
-          alias: DB_ALIAS,
-          sql: 'UPDATE reminders SET text=?, target_date=?, advance_seconds=?, recurrence=?, status=0, snoozed_until=NULL WHERE id=?',
-          params: [text, targetDate, advance, recurrence, id]
-        });
-      } else {
-        await window.Native.call('db.execute', {
-          alias: DB_ALIAS,
-          sql: 'INSERT INTO reminders (text, target_date, advance_seconds, recurrence) VALUES (?, ?, ?, ?)',
-          params: [text, targetDate, advance, recurrence]
-        });
-      }
-    }
-    return { status: 'ok' };
-  }
-
-  if (action === 'reminders_action') {
-    const id = parseInt(p.id || '0', 10);
-    const act = p.do;
-    const res = await window.Native.call('db.query', {
-      alias: DB_ALIAS,
-      sql: 'SELECT * FROM reminders WHERE id = ?',
-      params: [id]
-    });
-    const rem = res.rows?.[0];
-    if (rem) {
-      if (act === 'done') {
-        if (rem.recurrence) {
-          let next = parseInt(rem.target_date, 10);
-          const now = nowSec();
-          const advance = parseInt(rem.advance_seconds || '0', 10);
-          let safe = 0;
-          while ((next - advance) <= now && safe < 100) {
-            const stepped = addRecurrence(next, rem.recurrence);
-            if (!stepped || stepped === next) break;
-            next = stepped;
-            safe++;
-          }
-          await window.Native.call('db.execute', {
-            alias: DB_ALIAS,
-            sql: 'UPDATE reminders SET target_date = ?, snoozed_until = NULL WHERE id = ?',
-            params: [next, id]
-          });
-        } else {
-          await window.Native.call('db.execute', {
-            alias: DB_ALIAS,
-            sql: 'UPDATE reminders SET status = 1 WHERE id = ?',
-            params: [id]
-          });
-        }
-      } else if (act === 'snooze_hour') {
-        await window.Native.call('db.execute', {
-          alias: DB_ALIAS,
-          sql: 'UPDATE reminders SET snoozed_until = ? WHERE id = ?',
-          params: [nowSec() + 3600, id]
-        });
-      } else if (act === 'snooze_day') {
-        await window.Native.call('db.execute', {
-          alias: DB_ALIAS,
-          sql: 'UPDATE reminders SET snoozed_until = ? WHERE id = ?',
-          params: [nowSec() + 86400, id]
-        });
-      }
-    }
-    return { status: 'ok' };
-  }
-
-  if (action === 'reminders_delete') {
-    const id = parseInt(p.id || '0', 10);
-    const res = await window.Native.call('db.query', {
-      alias: DB_ALIAS,
-      sql: 'SELECT status FROM reminders WHERE id = ?',
-      params: [id]
-    });
-    const status = parseInt(res.rows?.[0]?.status || '0', 10);
-    if (status === 1) {
-      await window.Native.call('db.execute', {
-        alias: DB_ALIAS,
-        sql: 'DELETE FROM reminders WHERE id = ?',
-        params: [id]
-      });
-    } else {
-      await window.Native.call('db.execute', {
-        alias: DB_ALIAS,
-        sql: 'UPDATE reminders SET status = 1 WHERE id = ?',
-        params: [id]
-      });
-    }
-    return { status: 'ok' };
   }
 
   if (action === 'log') return { status: 'ok' };

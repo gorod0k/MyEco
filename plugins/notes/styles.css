@@ -14,10 +14,7 @@ body[data-mode="dashboard"] #note-title,
 body[data-mode="dashboard"] #md-toolbar,
 body[data-mode="dashboard"] #save-status,
 body[data-mode="import"] #md-toolbar,
-body[data-mode="import"] #save-status,
-body[data-mode="reminders"] #md-toolbar,
-body[data-mode="reminders"] #note-title,
-body[data-mode="reminders"] #save-status {
+body[data-mode="import"] #save-status {
     display: none !important;
 }
 
@@ -303,37 +300,6 @@ body.editor-active main { padding-bottom: 0; padding-right: 32px; }
 #in-note-search-counter { margin-right: 10px; font-variant-numeric: tabular-nums; font-weight: bold; }
 ::highlight(search-match) { background-color: rgba(255, 235, 59, 0.5); }
 ::highlight(search-active) { background-color: #ff9800; color: white; }
-
-/* Напоминания */
-.reminders-container { max-width: 600px; margin: 0 auto; padding: 10px 0; }
-#rem-create-details { background: lightblue; border: 1px solid #ccc; border-radius: 8px; margin-bottom: 20px; box-shadow: 0 2px 5px rgba(0,0,0,0.05); }
-#rem-create-details summary {
-    padding: 12px; font-weight: bold; color: white; background: var(--accent);
-    border-radius: 6px; cursor: pointer; list-style: none; text-align: center;
-}
-#rem-create-details summary::-webkit-details-marker { display: none; }
-#rem-create-details[open] summary { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
-#reminders-form { display: flex; flex-direction: column; gap: 10px; padding: 15px; }
-#reminders-form input, #reminders-form select { padding: 10px; border: 1px solid #ccc; border-radius: 6px; font-size: 1rem; width: 100%; box-sizing: border-box; }
-.reminder-item { background: white; border: 1px solid #ddd; border-radius: 8px; padding: 15px; margin-bottom: 10px; }
-.reminder-title { font-weight: bold; font-size: 1.1em; margin-bottom: 5px; color: #333; }
-.reminder-meta { font-style: italic; color: #666; font-size: 0.9em; margin-bottom: 10px; }
-.reminder-del-btn { padding: 4px 10px; font-size: 0.85em; cursor: pointer; color: #dc3545; border: 1px solid #dc3545; background: transparent; border-radius: 4px; }
-.reminder-del-btn:hover { background: #dc3545; color: white; }
-#dashboard-alerts-container { margin-bottom: 15px; }
-.dash-alert-card { background: #fff5f5; border-left: 4px solid #dc3545; padding: 12px; margin-bottom: 8px; border-radius: 4px; box-shadow: 0 1px 3px rgba(0,0,0,0.1); }
-.dash-alert-actions { display: flex; gap: 8px; margin-top: 8px; }
-.dash-alert-actions button { padding: 6px 12px; font-size: 0.9em; cursor: pointer; border: 1px solid #ccc; background: white; border-radius: 4px; }
-.dash-alert-actions button[data-do="done"] { background: #e6f4ea; border-color: #28a745; color: #155724; font-weight: bold; }
-.reminder-item.completed { opacity: 0.6; background: #f9f9f9; }
-.reminder-item.completed .reminder-title { text-decoration: line-through; color: #888; }
-.reminder-edit-btn {
-    padding: 4px 10px; font-size: 0.85em; cursor: pointer; color: #007bff;
-    border: 1px solid #007bff; background: transparent; border-radius: 4px; margin-left: 5px;
-}
-.reminder-edit-btn:hover { background: #007bff; color: white; }
-#reminders-form .btn { max-width: 25%; }
-#rem-btn-dashboard { position: fixed; top: 8px !important; right: 56px !important; z-index: 9999; }
 
 /* Случайная заметка */
 .daily-review-details { background: #fdfbf7; border: 1px solid #e2d9c3; border-radius: 8px; margin-bottom: 15px; box-shadow: 0 2px 4px rgba(0,0,0,0.02); }

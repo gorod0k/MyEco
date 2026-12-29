@@ -3,7 +3,6 @@ import { CONFIG, HOTKEYS } from './config.js';
 import { apiFetch, apiPost, NotesApi, DRAFT_ID, TYPES, FLAGS } from './api.js';
 import { mdToHtml, updateTOC, sanitize, lineSelect, Note, Highlights } from './editor.js';
 import { initGestures } from './gestures.js';
-import { Reminders } from './reminders.js';
 
 // загрузка Eruda:
 if (CONFIG.ENABLE_ERUDA) {
@@ -111,14 +110,13 @@ window.setMode = function setMode (mode, { categoryId = null, categoryName = '' 
     document.body.setAttribute('data-mode', mode);
 	document.body.classList.toggle('editor-active', mode === 'editor' || mode === 'source');
     // В режиме импорта запрещаем редактирование контента и заголовка:
-	$content.contentEditable = (['import', 'dashboard', 'reminders'].includes(mode)) ? 'false' : 'true';
+	$content.contentEditable = (['import', 'dashboard'].includes(mode)) ? 'false' : 'true';
     $title.readOnly = mode === 'import';	// блокирует редактирование заголовка
     
     // Breadcrumbs
     $breadcrumb.style.display = 'block';
 	if (mode === 'import') $breadcrumb.textContent = 'Импорт файлов';
 	else if (mode === 'dashboard') $breadcrumb.textContent = 'Избранное';
-	else if (mode === 'reminders') $breadcrumb.textContent = 'Напоминания'; // <--- НОВОЕ
 	else $breadcrumb.textContent = AppState.categoryName;
 			
 	// Снимаем подсветку с кнопки </>, если вышли из режима исходного кода
@@ -780,11 +778,6 @@ $leftSidebar.addEventListener('pointerup', (e) => {
 				if (data.status === 'ok') alert(`✅ Экспорт сохранён: ${data.file}`);
 			})();
 			return;
-		}
-		if (action === 'reminders')
-		{
-			$leftSidebar.close(); 
-			return Reminders.view(); 
 		}
 	}
 
@@ -1566,7 +1559,6 @@ window.Actions = {
             }).join('');	
         // Рендерим 3 колонки:
         $content.innerHTML = `
-			<div id="dashboard-alerts-container"></div>	<!-- Активные напоминания -->
 			<div id="daily-review-container"></div>		<!-- "Случайная заметка" -->
             <div class="dashboard-container">
 				<div class="dashboard-col">
@@ -1580,7 +1572,6 @@ window.Actions = {
                 </div>
             </div>`;
         $leftSidebar.close(), $rightSidebar?.close();
-		Reminders.checkAlerts();
 		DailyReview.render();
     },
 	
@@ -1860,8 +1851,7 @@ const Actions = window.Actions;	// alias
 	document.addEventListener('visibilitychange', () => {
 		if (!document.hidden)
 		{
-			Reminders.checkAlerts();
-			DailyReview.render();
+				DailyReview.render();
 		}
 	});
 

@@ -33,7 +33,12 @@ class VirtualServer(
                 else entry.reject(new Error(payload || 'Native call failed'));
               };
 
+              window.__myEcoPendingEvents = window.__myEcoPendingEvents || [];
               window.__myEcoEmit = function (eventName, detail) {
+                if (eventName === 'notification:clicked' || eventName === 'notification:action') {
+                  window.__myEcoPendingEvents.push({ eventName: eventName, detail: detail });
+                  if (window.__myEcoPendingEvents.length > 20) window.__myEcoPendingEvents.shift();
+                }
                 window.dispatchEvent(new CustomEvent(eventName, { detail: detail }));
               };
 

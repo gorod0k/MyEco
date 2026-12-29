@@ -265,6 +265,18 @@ class NativeBridge(
             "notify.getActive" -> JSONObject().put("notifications", notifyHelper.getActive())
             "notify.schedule" -> notifyHelper.schedule(params)
             "notify.cancelScheduled" -> notifyHelper.cancelScheduled(params.getInt("id"))
+            "notify.canScheduleExactAlarms" -> JSONObject().put("granted", notifyHelper.canScheduleExactAlarms())
+            "notify.requestExactAlarmPermission" -> notifyHelper.requestExactAlarmPermission(activity)
+            "notify.canUseFullScreenIntent" -> JSONObject().put("granted", notifyHelper.canUseFullScreenIntent())
+            "notify.requestFullScreenIntentPermission" -> notifyHelper.requestFullScreenIntentPermission(activity)
+            "notify.stopAlarmRing" -> {
+                if (AlarmRingService.isRinging) {
+                    activity.startService(Intent(activity, AlarmRingService::class.java).apply {
+                        action = AlarmRingService.ACTION_STOP_SILENCE
+                    })
+                }
+                JSONObject().put("ok", true)
+            }
 
             "intent.start" -> intentHelper.startIntent(params)
             "intent.queryApps" -> intentHelper.queryApps(params)
