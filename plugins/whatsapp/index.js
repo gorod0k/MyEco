@@ -16,6 +16,15 @@ const WA_ONE_COL_CSS = `
 }
 `;
 
+// Скрипт для маскировки WebView под десктопный браузер
+const DESKTOP_SPOOF_JS = `
+  try {
+    Object.defineProperty(navigator, 'platform', { get: () => 'Win32' });
+    Object.defineProperty(navigator, 'maxTouchPoints', { get: () => 0 });
+    Object.defineProperty(navigator, 'userAgent', { get: () => 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36' });
+  } catch(e) {}
+`;
+
 const DEFAULTS = {
   waMediaDir: '/storage/emulated/0/Android/media/com.whatsapp/WhatsApp/Media',
   minFileSizeKb: 15,
@@ -63,9 +72,10 @@ export async function init(api) {
 
   function buildWebViewOptions() {
     return {
-      external: true,
+      external: false, // Исправлено: предотвращает перехват внешним браузером
       desktopUa: true,
       wideViewport: true,
+      injectJs: DESKTOP_SPOOF_JS, // Внедрение маскировки под ПК
       injectCss: cfg.oneColumnCss ? WA_ONE_COL_CSS : '',
       logFilePath: cfg.enableWaLog ? normalizeLogPath(cfg.waLogPath) : ''
     };
@@ -98,7 +108,6 @@ export async function init(api) {
         for (const item of res.items || []) {
           const rel = item.path.slice(subPath.length).replace(/^\/+/, '');
           const segs = rel.split('/');
-          // Строго пропускаем Sent/ и любые скрытые сегменты
           if (segs.some((s) => s.toLowerCase() === 'sent' || s.startsWith('.'))) {
             skippedCount++;
             continue;
@@ -173,7 +182,7 @@ export async function init(api) {
       const row = document.createElement('div');
       row.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 12px;border-bottom:1px solid var(--border);background:var(--surface);cursor:pointer';
 
-      const icon = item.kind === 'image' ? '��️' : (item.kind === 'video' ? '��' : '��');
+      const icon = item.kind === 'image' ? '🖼️' : (item.kind === 'video' ? '🎬' : '📄');
       const left = document.createElement('div');
       left.style.cssText = 'min-width:0;flex:1;display:flex;flex-direction:column;gap:3px';
       left.innerHTML = `
@@ -184,7 +193,7 @@ export async function init(api) {
       const copyBtn = document.createElement('button');
       copyBtn.className = 'btn sm icon-btn';
       copyBtn.title = 'Скопировать путь на sdcard';
-      copyBtn.textContent = '��';
+      copyBtn.textContent = '📋';
       copyBtn.onclick = async (e) => {
         e.stopPropagation();
         try { await navigator.clipboard.writeText(item.path); } catch (_) {}
@@ -250,7 +259,7 @@ export async function init(api) {
   api.screens.register({
     id: 'wa',
     title: 'WhatsApp',
-    icon: '��',
+    icon: '💬',
     order: 42,
     kind: 'webview',
     url: WA_URL,
@@ -260,7 +269,7 @@ export async function init(api) {
   api.screens.register({
     id: 'wa_media',
     title: 'WA Медиа',
-    icon: '��',
+    icon: '📁',
     order: 43,
     mount: (host) => {
       activeHost = host;
