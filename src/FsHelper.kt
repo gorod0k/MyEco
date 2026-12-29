@@ -16,6 +16,12 @@ import java.util.Locale
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
+import net.lingala.zip4j.ZipFile
+import net.lingala.zip4j.model.ZipParameters
+import net.lingala.zip4j.model.enums.AesKeyStrength
+import net.lingala.zip4j.model.enums.CompressionLevel
+import net.lingala.zip4j.model.enums.CompressionMethod
+import net.lingala.zip4j.model.enums.EncryptionMethod
 
 class FsHelper(private val context: Context) {
 
@@ -195,14 +201,34 @@ class FsHelper(private val context: Context) {
             .put("freeBytes", stat.freeBytes)
     }
 
-    fun zip(sources: JSONArray, destZip: String): JSONObject {
+    fun zip(sources: JSONArray, destZip: String, password: String = ""): JSONObject {
         val outFile = File(destZip)
         outFile.parentFile?.let { if (!it.exists()) it.mkdirs() }
-        ZipOutputStream(BufferedOutputStream(FileOutputStream(outFile))).use { zos ->
+        if (outFile.exists()) outFile.delete()
+
+        if (password.isNotEmpty()) {
+            val zf = ZipFile(outFile, password.toCharArray())
+            val params = ZipParameters().apply {
+                compressionMethod = CompressionMethod.DEFLATE
+                compressionLevel = CompressionLevel.NORMAL
+                isEncryptFiles = true
+                encryptionMethod = EncryptionMethod.AES
+                aesKeyStrength = AesKeyStrength.KEY_STRENGTH_256
+            }
             for (i in 0 until sources.length()) {
                 val src = File(sources.getString(i))
                 if (src.exists()) {
-                    zipNode(src, src.name, zos)
+                    if (src.isDirectory) zf.addFolder(src, params)
+                    else zf.addFile(src, params)
+                }
+            }
+        } else {
+            ZipOutputStream(BufferedOutputStream(FileOutputStream(outFile))).use { zos ->
+                for (i in 0 until sources.length()) {
+                    val src = File(sources.getString(i))
+                    if (src.exists()) {
+                        zipNode(src, src.name, zos)
+                    }
                 }
             }
         }

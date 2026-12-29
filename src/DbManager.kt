@@ -998,6 +998,46 @@ class DbManager {
     }
 
 
+    suspend fun checkpointAndCopyByPath(dbFile: File, destFile: File) {
+        require(dbFile.exists() && dbFile.isFile) { "DB not found: ${dbFile.absolutePath}" }
+        val canonical = dbFile.canonicalFile
+        val openPair = dbs.entries.firstOrNull { entry ->
+            entry.value.db.isOpen && try {
+                File(entry.value.path).canonicalFile == canonical
+            } catch (_: Exception) {
+                entry.value.path == dbFile.absolutePath
+            }
+        }
+
+        destFile.parentFile?.let { if (!it.exists()) it.mkdirs() }
+
+        if (openPair != null) {
+            withContext(dispatcherFor(openPair.key)) {
+                val db = openPair.value.db
+                if (db.isOpen) {
+                    db.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null).use { it.moveToFirst() }
+                }
+                File(openPair.value.path).copyTo(destFile, overwrite = true)
+            }
+        } else {
+            withContext(dispatcherFor("__backup_tmp")) {
+                var tmpDb: SQLiteDatabase? = null
+                try {
+                    tmpDb = SQLiteDatabase.openDatabase(
+                        dbFile.absolutePath,
+                        null,
+                        SQLiteDatabase.OPEN_READWRITE
+                    )
+                    tmpDb.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null).use { it.moveToFirst() }
+                } catch (_: Throwable) {
+                } finally {
+                    try { tmpDb?.close() } catch (_: Throwable) {}
+                }
+                dbFile.copyTo(destFile, overwrite = true)
+            }
+        }
+    }
+
     fun listOpen(): JSONArray {
         val arr = JSONArray()
         dbs.forEach { (alias, entry) ->

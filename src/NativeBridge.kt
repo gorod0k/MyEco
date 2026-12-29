@@ -139,7 +139,7 @@ class NativeBridge(
             "fs.walk" -> fsHelper.walk(params)
             "fs.mediaScan" -> fsHelper.mediaScan(params.getJSONArray("paths"))
             "fs.diskSpace" -> fsHelper.diskSpace(params.optString("path", "/sdcard"))
-            "fs.zip" -> fsHelper.zip(params.getJSONArray("sources"), params.getString("destZip"))
+            "fs.zip" -> fsHelper.zip(params.getJSONArray("sources"), params.getString("destZip"), params.optString("password", ""))
             "fs.unzip" -> fsHelper.unzip(params.getString("zipPath"), params.getString("destDir"))
 
             "db.open" -> {
@@ -252,6 +252,25 @@ class NativeBridge(
                 JSONObject().put("ok", true)
             }
             "dup.getState" -> DupScanService.getStateJson()
+
+            "backup.saveConfig" -> BackupManager.saveConfig(
+                activity,
+                params.getJSONObject("config"),
+                params.optBoolean("forceReschedule", false)
+            )
+            "backup.runNow" -> {
+                BackupManager.runBackupNow(activity)
+                JSONObject().put("ok", true)
+            }
+            "backup.retryUploads" -> {
+                BackupManager.enqueueTelegramUpload(activity)
+                JSONObject().put("ok", true)
+            }
+            "backup.getHistory" -> BackupManager.getHistoryJson(activity)
+            "backup.clearHistory" -> {
+                BackupManager.clearHistory(activity)
+                JSONObject().put("ok", true)
+            }
 
             "media.getExif" -> getExif(params.getString("path"))
             "media.getVideoMeta" -> getVideoMeta(params.getString("path"))

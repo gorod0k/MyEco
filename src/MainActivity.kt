@@ -227,6 +227,13 @@ class MainActivity : Activity(), NativeBridge.UiActions {
                 }
             }
         }
+        BackupManager.listener = { evName, detail ->
+            runOnUiThread {
+                if (webViewLoaded["core"] == true && !coreLoadFailed) {
+                    emitToJs("core", evName, detail)
+                }
+            }
+        }
         getOrCreateWebView("core")
         setupBackNavigation()
         captureNotificationIntent(intent)
@@ -300,6 +307,7 @@ class MainActivity : Activity(), NativeBridge.UiActions {
             }
             VaultCompressService.listener = null
             DupScanService.listener = null
+            BackupManager.listener = null
             if (!VaultCompressService.isRunning && !DupScanService.isRunning) {
                 dbManager.closeAllSync()
             }
