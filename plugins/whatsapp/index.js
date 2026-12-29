@@ -243,6 +243,7 @@ export async function init(api) {
   });
 
   // Регистрация экрана WhatsApp
+// 1. Регистрируем экран как обычно, но не будем полагаться на его автоматическое открытие
   api.screens.register({
     id: 'wa',
     title: 'WhatsApp',
@@ -251,6 +252,40 @@ export async function init(api) {
     kind: 'webview',
     url: WA_URL,
     webviewOptions: buildWebViewOptions()
+  });
+
+  // 2. ДОБАВЛЯЕМ ПРЯМОЙ ВЫЗОВ ДЛЯ ДИАГНОСТИКИ
+  // Добавим кнопку в настройки, которая гарантированно передаст desktopUa: true
+  api.settings.registerSection({
+    id: 'whatsapp_debug',
+    title: 'Отладка WhatsApp',
+    order: 41, // Показываем перед основным разделом
+    render: (el) => {
+      el.innerHTML = `
+        <div style="padding: 10px; background: #20242e; border-radius: 8px; margin-bottom: 10px;">
+          <div style="font-size: 13px; color: #8b949e; margin-bottom: 8px;">
+            Если QR-код не появляется, нажмите кнопку ниже. Она вызовет нативный метод напрямую, минуя Core JS.
+          </div>
+          <button class="btn primary" id="wa-force-open">🚀 Принудительно открыть (Desktop UA)</button>
+        </div>
+      `;
+      
+      el.querySelector('#wa-force-open').onclick = async () => {
+        api.native.call('system.toast', { text: 'Открываю с принудительным Desktop UA...' });
+        
+        // ПРЯМОЙ ВЫЗОВ НАТИВНОГО МЕТОДА
+        await api.native.call('webview.open', {
+          id: 'wa',
+          url: WA_URL,
+          hidden: false,
+          darkMode: false,
+          desktopUa: true, // ЖЕСТКО ЗАДАЕМ
+        });
+        
+        // Дополнительно форсируем применение настроек, если экран уже был создан
+        await api.native.call('webview.reload', { id: 'wa' });
+      };
+    }
   });
 
   // Регистрация экрана WA Медиа
