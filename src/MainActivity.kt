@@ -19,6 +19,9 @@ import android.provider.Settings
 import android.text.InputType
 import android.util.Log
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
+import android.view.MotionEvent
+import android.view.ViewConfiguration
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
@@ -55,6 +58,7 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.hypot
 
 class MainActivity : Activity(), NativeBridge.UiActions {
 
@@ -423,11 +427,8 @@ class MainActivity : Activity(), NativeBridge.UiActions {
         val cardLp = FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
             ViewGroup.LayoutParams.WRAP_CONTENT,
-            Gravity.TOP or Gravity.END
-        ).apply {
-            topMargin = dp(48)
-            rightMargin = dp(10)
-        }
+            Gravity.TOP or Gravity.START
+        )
         menuOverlay.addView(menuCard, cardLp)
         rootLayout.addView(
             menuOverlay,
@@ -439,23 +440,14 @@ class MainActivity : Activity(), NativeBridge.UiActions {
             textSize = 16f
             setTextColor(Color.WHITE)
             setPadding(dp(12), dp(6), dp(12), dp(6))
-            setOnClickListener { onFabClick() }
-            setOnLongClickListener {
-                hideMenu()
-                if (nativePanel.visibility == View.VISIBLE) hideNativePanel()
-                else openNativePanel("logs")
-                true
-            }
         }
         val fabParams = FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
             ViewGroup.LayoutParams.WRAP_CONTENT,
-            Gravity.TOP or Gravity.END
-        ).apply {
-            topMargin = dp(8)
-            rightMargin = dp(10)
-        }
+            Gravity.TOP or Gravity.START
+        )
         rootLayout.addView(fabButton, fabParams)
+        setupDraggableFab()
         updateFabVisual()
 
         setContentView(rootLayout)
@@ -877,9 +869,147 @@ class MainActivity : Activity(), NativeBridge.UiActions {
         }
     }
 
+    private fun getUiPrefs() = getSharedPreferences("myeco_ui", Context.MODE_PRIVATE)
+
+    private fun clampFabPosition(tx: Float, ty: Float): Pair<Float, Float> {
+        val availW = (rootLayout.width - rootLayout.paddingLeft - rootLayout.paddingRight).coerceAtLeast(fabButton.width)
+        val availH = (rootLayout.height - rootLayout.paddingTop - rootLayout.paddingBottom).coerceAtLeast(fabButton.height)
+        val pad = dp(4).toFloat()
+        val maxX = (availW - fabButton.width - pad).coerceAtLeast(pad)
+        val maxY = (availH - fabButton.height - pad).coerceAtLeast(pad)
+        return tx.coerceIn(pad, maxX) to ty.coerceIn(pad, maxY)
+    }
+
+    private fun applySavedFabPosition() {
+        val prefs = getUiPrefs()
+        val availW = rootLayout.width - rootLayout.paddingLeft - rootLayout.paddingRight
+        if (availW <= 0 || fabButton.width <= 0) return
+        val hasSaved = prefs.contains("fab_tx") && prefs.contains("fab_ty")
+        val targetX = if (hasSaved) prefs.getFloat("fab_tx", 0f) else (availW - fabButton.width - dp(10)).toFloat()
+        val targetY = if (hasSaved) prefs.getFloat("fab_ty", 0f) else dp(8).toFloat()
+        val (cx, cy) = clampFabPosition(targetX, targetY)
+        fabButton.translationX = cx
+        fabButton.translationY = cy
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun setupDraggableFab() {
+        var fabDragging = false
+        var downRawX = 0f
+        var downRawY = 0f
+        var startTx = 0f
+        var startTy = 0f
+        var longTriggered = false
+        val touchSlop = ViewConfiguration.get(this).scaledTouchSlop
+
+        val longPressRunnable = Runnable {
+            if (!fabDragging) {
+                longTriggered = true
+                fabButton.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                hideMenu()
+                if (nativePanel.visibility == View.VISIBLE) hideNativePanel()
+                else openNativePanel("logs")
+            }
+        }
+
+        fabButton.setOnTouchListener { _, ev ->
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downRawX = ev.rawX
+                    downRawY = ev.rawY
+                    startTx = fabButton.translationX
+                    startTy = fabButton.translationY
+                    fabDragging = false
+                    longTriggered = false
+                    fabButton.postDelayed(longPressRunnable, 480)
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = ev.rawX - downRawX
+                    val dy = ev.rawY - downRawY
+                    if (!fabDragging && !longTriggered && hypot(dx, dy) > touchSlop) {
+                        fabDragging = true
+                        fabButton.removeCallbacks(longPressRunnable)
+                        if (menuOverlay.visibility == View.VISIBLE) hideMenu()
+                    }
+                    if (fabDragging) {
+                        val (cx, cy) = clampFabPosition(startTx + dx, startTy + dy)
+                        fabButton.translationX = cx
+                        fabButton.translationY = cy
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    fabButton.removeCallbacks(longPressRunnable)
+                    if (fabDragging) {
+                        fabDragging = false
+                        getUiPrefs().edit()
+                            .putFloat("fab_tx", fabButton.translationX)
+                            .putFloat("fab_ty", fabButton.translationY)
+                            .apply()
+                    } else if (!longTriggered) {
+                        onFabClick()
+                    }
+                    true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    fabButton.removeCallbacks(longPressRunnable)
+                    fabDragging = false
+                    true
+                }
+                else -> false
+            }
+        }
+
+        rootLayout.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            if (!fabDragging) {
+                applySavedFabPosition()
+                if (menuOverlay.visibility == View.VISIBLE) positionMenuNearFab()
+            }
+        }
+    }
+
+    private fun positionMenuNearFab() {
+        val availW = (rootLayout.width - rootLayout.paddingLeft - rootLayout.paddingRight).coerceAtLeast(1)
+        val availH = (rootLayout.height - rootLayout.paddingTop - rootLayout.paddingBottom).coerceAtLeast(1)
+        val specW = View.MeasureSpec.makeMeasureSpec(availW, View.MeasureSpec.AT_MOST)
+        val specH = View.MeasureSpec.makeMeasureSpec(availH, View.MeasureSpec.AT_MOST)
+        menuCard.measure(specW, specH)
+
+        val cardW = menuCard.measuredWidth
+        val cardH = menuCard.measuredHeight
+        val pad = dp(8).toFloat()
+
+        val fabLeft = fabButton.translationX
+        val fabRight = fabLeft + fabButton.width
+        val fabTop = fabButton.translationY
+        val fabBottom = fabTop + fabButton.height
+
+        val rawX = if (fabLeft + fabButton.width / 2f > availW / 2f) {
+            fabRight - cardW
+        } else {
+            fabLeft
+        }
+        val maxMenuX = (availW - cardW - pad).coerceAtLeast(pad)
+        val menuX = rawX.coerceIn(pad, maxMenuX)
+
+        val gap = dp(6).toFloat()
+        val rawY = when {
+            fabBottom + gap + cardH <= availH - pad -> fabBottom + gap
+            fabTop - gap - cardH >= pad -> fabTop - gap - cardH
+            else -> availH - cardH - pad
+        }
+        val maxMenuY = (availH - cardH - pad).coerceAtLeast(pad)
+        val menuY = rawY.coerceIn(pad, maxMenuY)
+
+        menuCard.translationX = menuX
+        menuCard.translationY = menuY
+    }
+
     private fun showMenu() {
         renderMenuItems()
         menuOverlay.visibility = View.VISIBLE
+        positionMenuNearFab()
         updateFabVisual()
     }
 
