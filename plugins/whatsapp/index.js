@@ -17,10 +17,22 @@ const WA_ONE_COL_CSS = `
 `;
 
 const DESKTOP_SPOOF_JS = `
-  try {
+  (function() {
+    // 1. Подменяем User-Agent для JS
+    Object.defineProperty(navigator, 'userAgent', { get: () => 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36' });
     Object.defineProperty(navigator, 'platform', { get: () => 'Win32' });
     Object.defineProperty(navigator, 'maxTouchPoints', { get: () => 0 });
-  } catch(e) {}
+    
+    // 2. Блокируем редирект на /mobile, если он вдруг происходит
+    if (window.location.pathname.startsWith('/mobile')) {
+      console.log('[WA-SPOOF] Блокируем мобильный редирект, возвращаем на /');
+      window.history.replaceState({}, '', '/');
+      window.location.reload();
+    }
+    
+    // 3. Сообщаем в лог, какой UA видит страница
+    console.log('[WA-SPOOF] Активный UA:', navigator.userAgent);
+  })();
 `;
 
 const DEFAULTS = {
