@@ -75,13 +75,17 @@ export class ScreenManager {
 
     if (next.kind === 'webview') {
       this.events?.emit('screen:changed', { from: prevId, to: id, kind: 'webview' });
-      this.native.call('webview.open', {
+      
+      // Распаковываем webviewOptions на верхний уровень, чтобы нативный код видел desktopUa
+      const webViewParams = {
         id: next.id,
         url: next.url,
         hidden: false,
         darkMode: Boolean(next.darkMode),
-        ...(next.webviewOptions ? { options: next.webviewOptions } : {})
-      });
+        ...(next.webviewOptions || {}) 
+      };
+    
+      this.native.call('webview.open', webViewParams);
       return;
     }
 
