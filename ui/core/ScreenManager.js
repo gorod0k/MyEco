@@ -21,8 +21,8 @@ export class ScreenManager {
     });
   }
 
-  register({ id, title, icon, order = 50, kind = 'screen', url = '', darkMode = false, mount, unmount }) {
-    this.screens.set(id, { id, title, icon, order, kind, url, darkMode, mount, unmount });
+  register({ id, title, icon, order = 50, kind = 'screen', url = '', darkMode = false, webviewOptions = null, mount, unmount }) {
+    this.screens.set(id, { id, title, icon, order, kind, url, darkMode, webviewOptions, mount, unmount });
   }
 
   updateScreenOptions(id, patch) {
@@ -47,7 +47,8 @@ export class ScreenManager {
         kind: s.kind,
         tabId: s.id,
         url: s.url || '',
-        darkMode: Boolean(s.darkMode)
+        darkMode: Boolean(s.darkMode),
+        optionsJson: s.webviewOptions ? JSON.stringify(s.webviewOptions) : ''
       }));
 
     const actionList = Array.from(this.actions.values())
@@ -78,7 +79,8 @@ export class ScreenManager {
         id: next.id,
         url: next.url,
         hidden: false,
-        darkMode: Boolean(next.darkMode)
+        darkMode: Boolean(next.darkMode),
+        ...(next.webviewOptions ? { options: next.webviewOptions } : {})
       });
       return;
     }
