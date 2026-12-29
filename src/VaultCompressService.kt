@@ -93,6 +93,7 @@ class VaultCompressService : Service() {
     private var cancelRequested = false
 
     private var wakeLock: PowerManager.WakeLock? = null
+    private val triggeredVideoJobs = HashSet<String>()
     private lateinit var avifHelper: AvifHelper
     private lateinit var fsHelper: FsHelper
     private val dbManager = DbManager.shared
@@ -529,6 +530,7 @@ class VaultCompressService : Service() {
 
         File(vJobDir, "manifest.json").writeText(vManifest.toString(), Charsets.UTF_8)
         File(vJobDir, "tasks.tsv").writeText(tsv, Charsets.UTF_8)
+        triggeredVideoJobs.add(jobId)
         triggerTermuxWorker()
     }
 
@@ -573,8 +575,38 @@ class VaultCompressService : Service() {
                 continue
             }
 
-            if (cancelRequested && !File(jobDir, "cancel.flag").exists() && !File(jobDir, "job_finished.json").exists()) {
-                try { File(jobDir, "cancel.flag").writeText(System.currentTimeMillis().toString()) } catch (_: Throwable) {}
+            val statusFileCheck = File(jobDir, "status.json")
+            val finFileCheck = File(jobDir, "job_finished.json")
+            val cancelFileCheck = File(jobDir, "cancel.flag")
+
+            if (!finFileCheck.exists() && !cancelFileCheck.exists() && !statusFileCheck.exists() && !triggeredVideoJobs.contains(jobDir.name)) {
+                triggeredVideoJobs.add(jobDir.name)
+                try {
+                    triggerTermuxWorker()
+                } catch (t: Throwable) {
+                    try {
+                        finFileCheck.writeText(
+                            JSONObject().put("canceled", true).put("error", "Termux не запустился: ${t.message}").toString(),
+                            Charsets.UTF_8
+                        )
+                    } catch (_: Throwable) {}
+                }
+            }
+
+            if (cancelRequested && !cancelFileCheck.exists() && !finFileCheck.exists()) {
+                try { cancelFileCheck.writeText(System.currentTimeMillis().toString()) } catch (_: Throwable) {}
+            }
+
+            if (!finFileCheck.exists() && cancelFileCheck.exists()) {
+                val ageMs = System.currentTimeMillis() - cancelFileCheck.lastModified()
+                if (ageMs > 8_000L) {
+                    try {
+                        finFileCheck.writeText(
+                            JSONObject().put("canceled", true).put("forced", true).toString(),
+                            Charsets.UTF_8
+                        )
+                    } catch (_: Throwable) {}
+                }
             }
 
             val tasks = manifest.optJSONArray("tasks") ?: JSONArray()
@@ -786,6 +818,10 @@ class VaultCompressService : Service() {
                 } catch (_: Throwable) {
                     JSONObject()
                 }
+                val errMsg = finInfo.optString("error", "")
+                if (errMsg.isNotBlank()) {
+                    notes.put(errMsg)
+                }
                 val isCanceled = finInfo.optBoolean("canceled", false)
                 if (isCanceled) {
                     notes.put("Очередь остановлена ($processedCount из ${tasks.length()})")
@@ -806,6 +842,7 @@ class VaultCompressService : Service() {
                     .put("notes", notes)
 
                 saveSummaryAndNotify(summary, touchedDirs, hasMoreWork = false)
+                triggeredVideoJobs.remove(jobDir.name)
                 jobDir.deleteRecursively()
                 cancelRequested = false
             } else {

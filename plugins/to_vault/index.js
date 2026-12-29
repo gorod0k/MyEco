@@ -344,11 +344,21 @@ export async function init(api) {
       <button class="btn sm danger" id="tv-bg-cancel">${isCanceling ? 'Остановка...' : 'Отмена'}</button>
     `;
     const cancelBtn = bgBarEl.querySelector('#tv-bg-cancel');
-    cancelBtn.disabled = isCanceling;
     cancelBtn.onclick = async () => {
-      cancelBtn.disabled = true;
+      if (isCanceling) {
+        const force = await api.ui.confirm({
+          title: 'Задача не отвечает',
+          text: 'Остановка уже запрошена. Принудительно сбросить зависшую задачу?',
+          okText: 'Сбросить',
+          danger: true
+        });
+        if (force) {
+          await api.native.call('vault.cancelCompressService', { force: true });
+        }
+        return;
+      }
       cancelBtn.textContent = 'Остановка...';
-      await api.native.call('vault.cancelCompressService');
+      await api.native.call('vault.cancelCompressService', { force: false });
       api.native.call('system.toast', { text: 'Останавливаю кодирование...' });
     };
   }

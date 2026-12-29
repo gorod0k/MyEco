@@ -211,6 +211,24 @@ class NativeBridge(
                 JSONObject().put("ok", true)
             }
             "vault.cancelCompressService" -> {
+                if (params.optBoolean("force", false)) {
+                    val vRoot = File(VaultCompressService.VIDEO_JOBS_DIR)
+                    if (vRoot.exists() && vRoot.isDirectory) {
+                        vRoot.listFiles()?.forEach { jd ->
+                            if (jd.isDirectory && !jd.name.startsWith(".")) {
+                                val fin = File(jd, "job_finished.json")
+                                if (!fin.exists()) {
+                                    try {
+                                        fin.writeText(
+                                            JSONObject().put("canceled", true).put("forced", true).toString(),
+                                            Charsets.UTF_8
+                                        )
+                                    } catch (_: Throwable) {}
+                                }
+                            }
+                        }
+                    }
+                }
                 val i = Intent(activity, VaultCompressService::class.java).apply {
                     action = VaultCompressService.ACTION_CANCEL
                 }
