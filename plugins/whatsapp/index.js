@@ -16,6 +16,7 @@ const DEFAULTS = {
   oneColumnCss: false,
   enableWaLog: false,
   waLogPath: '/sdcard/MyEco/tmp/WA.log',
+  waMediaSaveDir: '/sdcard/MyEco/data/wa_media',
   enableSync: false
 };
 
@@ -535,12 +536,124 @@ export async function init(api) {
       enableNativeBridge: false,
       wideViewport: true,
       injectOrigins: ['https://web.whatsapp.com'],
-      injectJsPaths: ['/sdcard/MyEco/plugins/whatsapp/wppconnect-wa.js'],
+      injectJsPaths: [
+        `${api.config.pluginsPath}/whatsapp/wppconnect-wa.js`,
+        `${api.config.pluginsPath}/whatsapp/wa_status_ui.js`
+      ],
       injectAt: 'pageFinished',
       injectCss: cfg.oneColumnCss ? WA_ONE_COL_CSS : '',
       logFilePath: cfg.enableWaLog ? normalizeLogPath(cfg.waLogPath) : ''
     };
   }
+
+
+  function extFromMimeOrType(mime, type) {
+    const m = String(mime || '').toLowerCase().split(';')[0].trim();
+    if (m === 'image/jpeg' || m === 'image/jpg') return 'jpg';
+    if (m === 'image/png') return 'png';
+    if (m === 'image/webp') return 'webp';
+    if (m === 'video/mp4') return 'mp4';
+    if (m === 'video/3gpp') return '3gp';
+    if (m === 'video/webm') return 'webm';
+    return type === 'video' ? 'mp4' : 'jpg';
+  }
+
+  async function resolveUniqueMediaPath(dir, baseName, ext) {
+    const cleanDir = dir.replace(/\/+$/, '');
+    let idx = 0;
+    while (true) {
+      const fileName = idx === 0 ? `${baseName}.${ext}` : `${baseName}_${idx}.${ext}`;
+      const fullPath = `${cleanDir}/${fileName}`;
+      const ex = await api.native.call('fs.exists', { path: fullPath });
+      if (!ex.exists) return fullPath;
+      idx++;
+    }
+  }
+
+  let savingStatuses = false;
+  async function handleSaveStatusesFromWa() {
+    if (savingStatuses) return;
+    savingStatuses = true;
+    const saveDir = (cfg.waMediaSaveDir || DEFAULTS.waMediaSaveDir).replace(/\/+$/, '');
+
+    try {
+      const queue = await evalWa(
+        api,
+        'var q = window.__myEcoStatusSaveQueue || []; window.__myEcoStatusSaveQueue = []; return q;',
+        10000
+      );
+      if (!Array.isArray(queue) || queue.length === 0) return;
+
+      await api.native.call('fs.mkdir', { path: saveDir });
+      const savedPaths = [];
+
+      for (let i = 0; i < queue.length; i++) {
+        const item = queue[i];
+        await evalWa(
+          api,
+          `var p = document.getElementById('myeco-st-progress'); if (p) p.textContent = ${JSON.stringify(`Сохранение ${i + 1} / ${queue.length}...`)};`,
+          5000
+        ).catch(() => {});
+
+        const dl = await evalWa(
+          api,
+          `
+          var blob = await WPP.chat.downloadMedia(${JSON.stringify(item.msgId)});
+          var dataUrl = await new Promise(function(resolve, reject) {
+            var fr = new FileReader();
+            fr.onload = function() { resolve(fr.result); };
+            fr.onerror = function() { reject(new Error('FileReader error')); };
+            fr.readAsDataURL(blob);
+          });
+          var comma = dataUrl.indexOf(',');
+          return {
+            base64: comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl,
+            mime: blob.type || '',
+            size: blob.size || 0
+          };
+          `,
+          60000
+        );
+
+        const ext = extFromMimeOrType(dl.mime || item.mime, item.type);
+        const cleanPhone = String(item.phone || '').replace(/\D/g, '');
+        const safeBase = cleanPhone || String(item.fallbackId || 'unknown').replace(/[^a-zA-Z0-9_-]/g, '_');
+        const destPath = await resolveUniqueMediaPath(saveDir, safeBase, ext);
+
+        await api.native.call('fs.writeBase64', { path: destPath, base64: dl.base64 });
+        savedPaths.push(destPath);
+        waLog(api, 'INFO', `Статус сохранён: ${destPath}`);
+      }
+
+      if (savedPaths.length > 0) {
+        await api.native.call('fs.mediaScan', { paths: savedPaths });
+      }
+
+      await evalWa(
+        api,
+        `var p = document.getElementById('myeco-st-progress'); if (p) { p.style.color = '#3fb950'; p.textContent = ${JSON.stringify(`✓ Сохранено: ${savedPaths.length}`)}; }`,
+        5000
+      ).catch(() => {});
+      await api.native.call('system.toast', { text: `Статусов сохранено: ${savedPaths.length}` });
+    } catch (err) {
+      waLog(api, 'ERROR', 'Ошибка сохранения статуса: ' + (err.message || err));
+      await evalWa(
+        api,
+        `var p = document.getElementById('myeco-st-progress'); if (p) { p.style.color = '#ff7b72'; p.textContent = ${JSON.stringify('Ошибка: ' + (err.message || err))}; }`,
+        5000
+      ).catch(() => {});
+      await api.native.call('system.toast', { text: 'Ошибка сохранения: ' + (err.message || err) });
+    } finally {
+      savingStatuses = false;
+    }
+  }
+
+  window.addEventListener('native:log', (ev) => {
+    const line = ev.detail?.line || '';
+    if (line.includes('CONSOLE_LOG[wa]') && line.includes('__MYECO_WA_SAVE_STATUSES__')) {
+      handleSaveStatusesFromWa();
+    }
+  });
 
   api.settings.registerSection({
     id: 'whatsapp',
@@ -548,7 +661,9 @@ export async function init(api) {
     order: 40,
     render: (el) => {
       el.innerHTML = `
-        <label style="display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer">
+        <div class="field-label">Папка сохранения статусов (waMediaSaveDir)</div>
+        <input class="input" id="wa-save-dir" value="${esc(cfg.waMediaSaveDir || DEFAULTS.waMediaSaveDir)}">
+        <label style="display:flex;align-items:center;gap:8px;font-size:13px;margin-top:4px;cursor:pointer">
           <input type="checkbox" id="wa-1col" ${cfg.oneColumnCss ? 'checked' : ''}>
           1-колоночный мобильный CSS (список чатов ↔ чат)
         </label>
@@ -583,7 +698,8 @@ export async function init(api) {
         const next = {
           oneColumnCss: el.querySelector('#wa-1col').checked,
           enableWaLog: el.querySelector('#wa-log-chk').checked,
-          waLogPath: DEFAULTS.waLogPath
+          waLogPath: DEFAULTS.waLogPath,
+          waMediaSaveDir: el.querySelector('#wa-save-dir').value.trim().replace(/\/+$/, '') || DEFAULTS.waMediaSaveDir
         };
         await api.settings.savePluginConfig('whatsapp', next);
         cfg = next;

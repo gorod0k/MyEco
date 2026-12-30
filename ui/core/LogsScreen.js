@@ -2,7 +2,7 @@ export function createLogsScreen(api) {
   let activeBox = null;
   let unsubNative = null;
 
-  const isNoisyLine = (line) => line.includes('was preloaded using link preload');
+  const isNoisyLine = (line) => line.includes('was preloaded using link preload') || line.includes('__MYECO_WA_SAVE_STATUSES__');
 
   async function mount(container) {
     const page = document.createElement('div');
