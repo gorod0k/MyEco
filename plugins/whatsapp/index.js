@@ -21,6 +21,11 @@ const DEFAULTS = {
 // ========== Конфигурация БД ==========
 const WA_DB_PATH = '/sdcard/MyEco/backups/wa.db';
 
+// ========== ВРЕМЕННЫЙ ОГРАНИЧИТЕЛЬ ДЛЯ ТЕСТА ==========
+// true — синхронизация остановится после первого запроса getMessages
+// false — полная синхронизация (продакшн)
+const WA_SYNC_TEST_SINGLE_BATCH = true;
+
 // ========== SQL-схема ==========
 const WA_DB_SCHEMA = `
 CREATE TABLE IF NOT EXISTS messages (
@@ -253,6 +258,14 @@ async function syncAllChats(api) {
       const res = await syncChat(api, chatId);
       totalAdded += res.added || 0;
       totalChats++;
+
+// === ВРЕМЕННЫЙ ОГРАНИЧИТЕЛЬ ДЛЯ ТЕСТА ===
+      if (WA_SYNC_TEST_SINGLE_BATCH) {
+        waLog(api, 'INFO', `[TEST] Синхронизация остановлена после первого чата (${chatId}), добавлено=${res.added}`);
+        break;
+      }
+      // ==========================================
+      
     } catch (e) {
       waLog(api, 'ERROR', `[${chatId}] Ошибка синхронизации: ${e.message || e}`);
     }
