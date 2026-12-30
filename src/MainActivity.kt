@@ -70,6 +70,7 @@ class MainActivity : Activity(), NativeBridge.UiActions {
         val tabId: String = "",
         val url: String = "",
         val darkMode: Boolean = false,
+        val desktopUa: Boolean = false,
         val separatorBefore: Boolean = false
     )
 
@@ -749,6 +750,11 @@ class MainActivity : Activity(), NativeBridge.UiActions {
         val existed = webViews.containsKey(id)
         val wv = getOrCreateWebView(id)
         applyDarkModeInternal(wv, darkMode)
+        if (desktopUa) {
+            wv.settings.userAgentString = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+        } else {
+            wv.settings.userAgentString = null
+        }
         if (!hidden) showWebViewTab(id)
         if (!existed || wv.url == null) {
             webViewLoaded[id] = false
@@ -795,6 +801,7 @@ class MainActivity : Activity(), NativeBridge.UiActions {
                     tabId = o.optString("tabId", o.getString("id")),
                     url = o.optString("url", ""),
                     darkMode = o.optBoolean("darkMode", false),
+                        desktopUa = o.optBoolean("desktopUa", false),
                     separatorBefore = o.optBoolean("separatorBefore", false)
                 )
             )
@@ -862,7 +869,7 @@ class MainActivity : Activity(), NativeBridge.UiActions {
     private fun onMenuItemSelected(item: MenuItemSpec) {
         hideMenu()
         when (item.kind) {
-            "webview" -> openWebViewTab(item.tabId, item.url, hidden = false, darkMode = item.darkMode)
+            "webview" -> openWebViewTab(item.tabId, item.url, hidden = false, darkMode = item.darkMode, desktopUa = item.desktopUa)
             "reload" -> reloadTab(activeTabKey)
             "action" -> {
                 showWebViewTab("core")

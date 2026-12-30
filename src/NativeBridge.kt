@@ -38,7 +38,7 @@ class NativeBridge(
         fun openNativePanel(tab: String)
         fun reloadTab(tabKey: String)
         fun reloadAll()
-        fun openWebViewTab(id: String, url: String, hidden: Boolean, darkMode: Boolean, desktopUa: Boolean = false)
+        fun openWebViewTab(id: String, url: String, hidden: Boolean, darkMode: Boolean)
         fun showWebViewTab(id: String)
         fun closeWebViewTab(id: String)
         fun setWebViewDarkMode(id: String, enabled: Boolean)
@@ -332,11 +332,8 @@ class NativeBridge(
                 val url = params.getString("url")
                 val hidden = params.optBoolean("hidden", false)
                 val darkMode = params.optBoolean("darkMode", false)
-
-                // Ищем desktopUa на верхнем уровне ИЛИ внутри объекта options
-                val options = params.optJSONObject("options")
+                val options = params.optJSONObject("options") ?: params.optJSONObject("webviewOptions")
                 val desktopUa = params.optBoolean("desktopUa", options?.optBoolean("desktopUa", false) ?: false)
-                
                 webView.post { uiActions.openWebViewTab(targetId, url, hidden, darkMode, desktopUa) }
                 JSONObject().put("ok", true)
             }

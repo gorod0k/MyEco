@@ -21,8 +21,10 @@ export class ScreenManager {
     });
   }
 
-  register({ id, title, icon, order = 50, kind = 'screen', url = '', darkMode = false, webviewOptions = null, mount, unmount }) {
-    this.screens.set(id, { id, title, icon, order, kind, url, darkMode, webviewOptions, mount, unmount });
+  register(options) {
+    const { id, title, icon, order = 50, kind = "screen", url = "", darkMode = false, desktopUa = false, webviewOptions = {}, mount, unmount } = options;
+    const isDesktop = Boolean(desktopUa || webviewOptions.desktopUa);
+    this.screens.set(id, { ...options, order, kind, url, darkMode, desktopUa: isDesktop, webviewOptions, mount, unmount });
   }
 
   updateScreenOptions(id, patch) {
@@ -48,6 +50,7 @@ export class ScreenManager {
         tabId: s.id,
         url: s.url || '',
         darkMode: Boolean(s.darkMode),
+        desktopUa: Boolean(s.desktopUa || s.webviewOptions?.desktopUa),
         optionsJson: s.webviewOptions ? JSON.stringify(s.webviewOptions) : ''
       }));
 
@@ -73,19 +76,16 @@ export class ScreenManager {
 
     const prevId = this.activeId;
 
-    if (next.kind === 'webview') {
-      this.events?.emit('screen:changed', { from: prevId, to: id, kind: 'webview' });
-      
-      // Распаковываем webviewOptions на верхний уровень, чтобы нативный код видел desktopUa
-      const webViewParams = {
+    if (next.kind === "webview") {
+      this.events?.emit("screen:changed", { from: prevId, to: id, kind: "webview" });
+      this.native.call("webview.open", {
         id: next.id,
         url: next.url,
         hidden: false,
         darkMode: Boolean(next.darkMode),
-        ...(next.webviewOptions || {}) 
-      };
-    
-      this.native.call('webview.open', webViewParams);
+        desktopUa: Boolean(next.desktopUa || next.webviewOptions?.desktopUa),
+        options: next.webviewOptions || {}
+      });
       return;
     }
 
