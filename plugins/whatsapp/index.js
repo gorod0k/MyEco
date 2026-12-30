@@ -27,6 +27,7 @@ const waLogState = { enabled: false, path: '/sdcard/MyEco/tmp/WA.log' };
 // true — синхронизация остановится после первого запроса getMessages
 // false — полная синхронизация (продакшн)
 const WA_SYNC_TEST_SINGLE_BATCH = true;
+const WA_SYNC_TEST_COUNT = 10;
 
 // ========== SQL-схема ==========
 const WA_DB_SCHEMA = `
@@ -172,18 +173,19 @@ async function saveMessage(api, msg, chatId) {
 // ========== Синхронизация одного чата ==========
 
 function buildGetMessagesScript(chatId, opts) {
-  return "var raw = await WPP.chat.getMessages(" + JSON.stringify(chatId) + ", " + JSON.stringify(opts) + ");" +
+  return "function sg(o,k){try{return o?o[k]:undefined;}catch(e){return undefined;}}" +
+    "var raw = await WPP.chat.getMessages(" + JSON.stringify(chatId) + ", " + JSON.stringify(opts) + ");" +
     "if (!Array.isArray(raw)) return [];" +
-    "return raw.map(function(m) {" +
-    "var id = (m && m.id && m.id._serialized) ? m.id._serialized : String((m && m.id) || '');" +
-    "var isTxt = !!(m && (m.type === 'chat' || m.type === 'revoked'));" +
-    "var b = (m && (m.body || m.caption)) || '';" +
-    "if (!isTxt && typeof b === 'string' && b.length > 500) b = '';" +
-    "var md = (m && m.mediaData) || null;" +
-    "var q = null;" +
-    "if (m && m.quotedMsgId) q = (typeof m.quotedMsgId === 'object' && m.quotedMsgId._serialized) ? m.quotedMsgId._serialized : String(m.quotedMsgId);" +
-    "return { id: { _serialized: id }, fromMe: !!(m && m.fromMe), body: typeof b === 'string' ? b : '', caption: (m && typeof m.caption === 'string') ? m.caption : '', type: (m && m.type) || 'unknown', t: (m && Number(m.t)) || 0, quotedMsgId: q, hasReaction: !!(m && m.hasReaction), mimetype: (m && m.mimetype) || (md && md.mimetype) || null, size: (m && m.size) || (md && md.size) || null, filename: (m && m.filename) || (md && md.filename) || null, width: (m && m.width) || (md && md.width) || null, height: (m && m.height) || (md && md.height) || null, duration: (m && m.duration) || (md && md.duration) || null, hasMedia: !!md };" +
-    "});";
+    "var out = [];" +
+    "for (var i = 0; i < raw.length; i++) { try {" +
+    "var m = raw[i]; if (!m) continue;" +
+    "var rid = sg(m, 'id'); var id = (rid && sg(rid, '_serialized')) ? sg(rid, '_serialized') : String(rid || ''); if (!id) continue;" +
+    "var tp = String(sg(m, 'type') || 'unknown'); var isT = (tp === 'chat' || tp === 'revoked');" +
+    "var b = sg(m, 'body') || sg(m, 'caption') || ''; if (!isT && typeof b === 'string' && b.length > 500) b = '';" +
+    "var md = sg(m, 'mediaData'); var qr = sg(m, 'quotedMsgId');" +
+    "var q = qr ? ((typeof qr === 'object' && sg(qr, '_serialized')) ? sg(qr, '_serialized') : String(qr)) : null;" +
+    "out.push({ id: { _serialized: id }, fromMe: !!sg(m, 'fromMe'), body: typeof b === 'string' ? b : '', caption: typeof sg(m, 'caption') === 'string' ? sg(m, 'caption') : '', type: tp, t: Number(sg(m, 't')) || 0, quotedMsgId: q, hasReaction: !!sg(m, 'hasReaction'), mimetype: sg(m, 'mimetype') || sg(md, 'mimetype') || null, size: sg(m, 'size') || sg(md, 'size') || null, filename: sg(m, 'filename') || sg(md, 'filename') || null, width: sg(m, 'width') || sg(md, 'width') || null, height: sg(m, 'height') || sg(md, 'height') || null, duration: sg(m, 'duration') || sg(md, 'duration') || null, hasMedia: !!md });" +
+    "} catch (e) {} } return out;";
 }
 
 async function syncChat(api, chatId) {
@@ -195,7 +197,7 @@ async function syncChat(api, chatId) {
     waLog(api, "INFO", "[" + chatId + "] История отсутствует, импорт сообщений...");
     let beforeId = null;
     while (true) {
-      const opts = { count: 100 };
+      const opts = { count: WA_SYNC_TEST_SINGLE_BATCH ? WA_SYNC_TEST_COUNT : 100 };
       if (beforeId) { opts.direction = "before"; opts.id = beforeId; }
       const batch = await evalWa(api, buildGetMessagesScript(chatId, opts), 25000);
       if (!Array.isArray(batch)) { waLog(api, "ERROR", "[" + chatId + "] Некорректный ответ getMessages: " + typeof batch); break; }
@@ -223,7 +225,7 @@ async function syncChat(api, chatId) {
     waLog(api, "INFO", "[" + chatId + "] Инкрементальная синхронизация после " + lastTs + "...");
     let afterId = lastMsgId;
     while (true) {
-      const batch = await evalWa(api, buildGetMessagesScript(chatId, { count: 100, direction: "after", id: afterId }), 25000);
+      const batch = await evalWa(api, buildGetMessagesScript(chatId, { count: WA_SYNC_TEST_SINGLE_BATCH ? WA_SYNC_TEST_COUNT : 100, direction: "after", id: afterId }), 25000);
       if (!Array.isArray(batch)) { waLog(api, "ERROR", "[" + chatId + "] Некорректный ответ getMessages: " + typeof batch); break; }
       batchCount++;
       let newInBatch = 0;
@@ -289,6 +291,7 @@ async function syncAllChats(api) {
     }
 
     // Задержка между чатами
+    if (WA_SYNC_TEST_SINGLE_BATCH) { waLog(api, "INFO", "[TEST] Выход после 1 тестового запроса"); break; }
     await sleep(2000);
   }
 
