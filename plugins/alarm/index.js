@@ -123,8 +123,8 @@ export async function init(api) {
   let closeFormModal = null;
 
   async function ensureDb() {
-    await api.native.call('db.open', { alias: DB_ALIAS, path: cfg.dbPath });
     if (!dbInitialized) {
+      await api.native.call('db.open', { alias: DB_ALIAS, path: cfg.dbPath });
       await api.native.call('db.execute', {
         alias: DB_ALIAS,
         sql: `CREATE TABLE IF NOT EXISTS alarms (
