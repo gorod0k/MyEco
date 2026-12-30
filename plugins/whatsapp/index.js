@@ -14,8 +14,256 @@ const WA_ONE_COL_CSS = `
 const DEFAULTS = {
   oneColumnCss: false,
   enableWaLog: false,
-  waLogPath: '/sdcard/MyEco/tmp/WA.log'
+  waLogPath: '/sdcard/MyEco/tmp/WA.log',
+  enableSync: false
 };
+
+// ========== Конфигурация БД ==========
+const WA_DB_PATH = '/sdcard/MyEco/backups/wa.db';
+
+// ========== SQL-схема ==========
+const WA_DB_SCHEMA = `
+CREATE TABLE IF NOT EXISTS messages (
+  id TEXT PRIMARY KEY,
+  chat_id TEXT NOT NULL,
+  from_me INTEGER NOT NULL,
+  body TEXT,
+  type TEXT,
+  timestamp INTEGER,
+  quoted_msg_id TEXT,
+  has_reaction INTEGER DEFAULT 0,
+  raw_json TEXT,
+  created_at INTEGER DEFAULT (strftime('%s','now'))
+);
+CREATE INDEX IF NOT EXISTS idx_messages_chat_ts ON messages(chat_id, timestamp);
+CREATE TABLE IF NOT EXISTS media (
+  msg_id TEXT PRIMARY KEY,
+  mime TEXT,
+  size INTEGER,
+  filename TEXT,
+  media_type TEXT,
+  width INTEGER,
+  height INTEGER,
+  duration INTEGER,
+  created_at INTEGER DEFAULT (strftime('%s','now'))
+);
+`;
+
+// ========== Вспомогательные функции ==========
+
+function sleep(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+function waLog(api, level, msg) {
+  if (api && api.native && api.native.call) {
+    api.native.call('system.log', { level, message: msg }).catch(() => {});
+  }
+  if (level === 'ERROR') console.error('[WA-SYNC]', msg);
+  else console.log('[WA-SYNC]', msg);
+}
+
+// ========== Инициализация схемы БД ==========
+
+async function ensureDbSchema(api) {
+  try {
+    await api.native.call('db.exec', { path: WA_DB_PATH, sql: WA_DB_SCHEMA });
+    waLog(api, 'INFO', 'Схема wa.db проверена/создана');
+    return true;
+  } catch (e) {
+    waLog(api, 'ERROR', 'Ошибка создания схемы: ' + (e.message || e));
+    return false;
+  }
+}
+
+// ========== Получение последней временной метки чата ==========
+
+async function getLastTimestamp(api, chatId) {
+  try {
+    const res = await api.native.call('db.query', {
+      path: WA_DB_PATH,
+      sql: 'SELECT MAX(timestamp) as last_ts FROM messages WHERE chat_id = ?',
+      params: [chatId]
+    });
+    if (res && res.rows && res.rows.length > 0 && res.rows[0].last_ts) {
+      return res.rows[0].last_ts;
+    }
+  } catch (e) {
+    // Чат ещё не синхронизирован
+  }
+  return null;
+}
+
+// ========== Получение ID сообщения по временной метке ==========
+
+async function getMessageIdByTimestamp(api, chatId, timestamp) {
+  try {
+    const res = await api.native.call('db.query', {
+      path: WA_DB_PATH,
+      sql: 'SELECT id FROM messages WHERE chat_id = ? AND timestamp = ? LIMIT 1',
+      params: [chatId, timestamp]
+    });
+    if (res && res.rows && res.rows.length > 0) {
+      return res.rows[0].id;
+    }
+  } catch (e) {}
+  return null;
+}
+
+// ========== Сохранение сообщения в БД ==========
+
+async function saveMessage(api, msg, chatId) {
+  const id = msg.id?._serialized || String(msg.id);
+  const fromMe = msg.fromMe ? 1 : 0;
+  const body = msg.body || msg.caption || '';
+  const type = msg.type || 'unknown';
+  const timestamp = msg.t || 0;
+  const quotedMsgId = msg.quotedMsgId || null;
+  const hasReaction = msg.hasReaction ? 1 : 0;
+  const rawJson = JSON.stringify(msg);
+
+  try {
+    await api.native.call('db.exec', {
+      path: WA_DB_PATH,
+      sql: `INSERT OR IGNORE INTO messages
+            (id, chat_id, from_me, body, type, timestamp, quoted_msg_id, has_reaction, raw_json)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      params: [id, chatId, fromMe, body, type, timestamp, quotedMsgId, hasReaction, rawJson]
+    });
+
+    // Сохранение метаданных медиа (если есть)
+    if (msg.mediaData && (msg.type === 'image' || msg.type === 'video' || msg.type === 'document' || msg.type === 'audio')) {
+      const mime = msg.mimetype || msg.mediaData.mimetype || null;
+      const size = msg.size || msg.mediaData.size || null;
+      const filename = msg.filename || msg.mediaData.filename || null;
+      const width = msg.width || msg.mediaData.width || null;
+      const height = msg.height || msg.mediaData.height || null;
+      const duration = msg.duration || msg.mediaData.duration || null;
+
+      await api.native.call('db.exec', {
+        path: WA_DB_PATH,
+        sql: `INSERT OR IGNORE INTO media
+              (msg_id, mime, size, filename, media_type, width, height, duration)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        params: [id, mime, size, filename, type, width, height, duration]
+      });
+    }
+
+    return true;
+  } catch (e) {
+    waLog(api, 'ERROR', `Ошибка сохранения ${id}: ${e.message || e}`);
+    return false;
+  }
+}
+
+// ========== Синхронизация одного чата ==========
+
+async function syncChat(api, chatId) {
+  const lastTs = await getLastTimestamp(api, chatId);
+  let messages = [];
+
+  if (lastTs === null) {
+    // История отсутствует — импортируем всё (батчами по 100)
+    waLog(api, 'INFO', `[${chatId}] История отсутствует, импорт всех сообщений...`);
+    let beforeId = null;
+    let batchCount = 0;
+
+    while (true) {
+      const opts = { count: 100 };
+      if (beforeId) {
+        opts.direction = 'before';
+        opts.id = beforeId;
+      }
+
+      const batch = await WPP.chat.getMessages(chatId, opts);
+      if (!batch || batch.length === 0) break;
+
+      messages = messages.concat(batch);
+      batchCount++;
+
+      // Задержка между запросами к WA API
+      await sleep(1500);
+
+      if (batch.length < 100) break;
+      beforeId = batch[batch.length - 1].id?._serialized || String(batch[batch.length - 1].id);
+    }
+
+    waLog(api, 'INFO', `[${chatId}] Получено ${messages.length} сообщений (${batchCount} батчей)`);
+  } else {
+    // История есть — получаем только сообщения после последней метки
+    const lastMsgId = await getMessageIdByTimestamp(api, chatId, lastTs);
+    if (!lastMsgId) {
+      waLog(api, 'WARN', `[${chatId}] Не найден ID для timestamp ${lastTs}, пропуск`);
+      return { added: 0, skipped: 0 };
+    }
+
+    waLog(api, 'INFO', `[${chatId}] Инкрементальная синхронизация после ${lastTs}...`);
+    let afterId = lastMsgId;
+
+    while (true) {
+      const batch = await WPP.chat.getMessages(chatId, {
+        count: 100,
+        direction: 'after',
+        id: afterId
+      });
+
+      if (!batch || batch.length === 0) break;
+
+      messages = messages.concat(batch);
+      await sleep(1500);
+
+      if (batch.length < 100) break;
+      afterId = batch[batch.length - 1].id?._serialized || String(batch[batch.length - 1].id);
+    }
+
+    waLog(api, 'INFO', `[${chatId}] Получено ${messages.length} новых сообщений`);
+  }
+
+  // Сохранение в БД
+  let added = 0;
+  for (const msg of messages) {
+    const ok = await saveMessage(api, msg, chatId);
+    if (ok) added++;
+  }
+
+  waLog(api, 'INFO', `[${chatId}] Сохранено: ${added} из ${messages.length}`);
+  return { added, total: messages.length };
+}
+
+// ========== Синхронизация всех чатов ==========
+
+async function syncAllChats(api) {
+  const schemaOk = await ensureDbSchema(api);
+  if (!schemaOk) {
+    waLog(api, 'ERROR', 'Схема БД не создана, синхронизация отменена');
+    return;
+  }
+
+  const chats = await WPP.chat.list();
+  waLog(api, 'INFO', `Найдено чатов: ${chats.length}`);
+
+  let totalAdded = 0;
+  let totalChats = 0;
+
+  for (const chat of chats) {
+    const chatId = chat.id?._serialized || String(chat.id);
+    if (!chatId) continue;
+
+    try {
+      const res = await syncChat(api, chatId);
+      totalAdded += res.added || 0;
+      totalChats++;
+    } catch (e) {
+      waLog(api, 'ERROR', `[${chatId}] Ошибка синхронизации: ${e.message || e}`);
+    }
+
+    // Задержка между чатами
+    await sleep(2000);
+  }
+
+  waLog(api, 'INFO', `Синхронизация завершена: чатов=${totalChats}, сообщений добавлено=${totalAdded}`);
+  return { totalChats, totalAdded };
+}
 
 function esc(v) {
   return String(v || '').replace(/[&<>"']/g, (c) => ({
@@ -58,8 +306,24 @@ export async function init(api) {
         </label>
         <button class="btn primary btn-save-center" id="wa-save">Сохранить настройки WhatsApp</button>
         <button class="btn sm" id="wa-clear-log" style="align-self:flex-start">Очистить WA.log</button>
+        <button class="btn primary btn-save-center" id="wa-sync">Синхронизировать всё</button>
       `;
 
+      el.querySelector('#wa-sync').onclick = async () => {
+        const btn = el.querySelector('#wa-sync');
+        btn.disabled = true;
+        btn.textContent = 'Синхронизация...';
+        try {
+          await syncAllChats(api);
+          await api.native.call('system.toast', { text: 'Синхронизация завершена' });
+        } catch (e) {
+          await api.native.call('system.toast', { text: 'Ошибка: ' + (e.message || e) });
+        } finally {
+          btn.disabled = false;
+          btn.textContent = 'Синхронизировать всё';
+        }
+      };
+            
       el.querySelector('#wa-save').onclick = async () => {
         const next = {
           oneColumnCss: el.querySelector('#wa-1col').checked,
