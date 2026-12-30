@@ -19,7 +19,8 @@ const DEFAULTS = {
 };
 
 // ========== Конфигурация БД ==========
-const WA_DB_PATH = '/sdcard/MyEco/backups/wa.db';
+const WA_DB_PATH = '/sdcard/MyEco/data/wa.db';
+const WA_DB_ALIAS = 'wa_db';
 
 // ========== ВРЕМЕННЫЙ ОГРАНИЧИТЕЛЬ ДЛЯ ТЕСТА ==========
 // true — синхронизация остановится после первого запроса getMessages
@@ -56,15 +57,22 @@ CREATE TABLE IF NOT EXISTS media (
 
 // ========== Вспомогательные функции ==========
 
+async function evalWa(api, script, timeoutMs = 45000) {
+  const res = await api.native.call('webview.eval', { id: 'wa', script, timeoutMs });
+  return res.value;
+}
+
+async function checkWaReady(api) {
+  return await evalWa(api, 'return { wpp: typeof window.WPP !== "undefined", isReady: !!(window.WPP && window.WPP.isReady), hasChat: !!(window.WPP && typeof window.WPP.chat === "object") };', 10000);
+}
+
 function sleep(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
 
 function waLog(api, level, msg) {
-  if (api && api.native && api.native.call) {
-    api.native.call('system.log', { level, message: msg }).catch(() => {});
-  }
   if (level === 'ERROR') console.error('[WA-SYNC]', msg);
+  else if (level === 'WARN') console.warn('[WA-SYNC]', msg);
   else console.log('[WA-SYNC]', msg);
 }
 
@@ -72,7 +80,15 @@ function waLog(api, level, msg) {
 
 async function ensureDbSchema(api) {
   try {
-    await api.native.call('db.exec', { path: WA_DB_PATH, sql: WA_DB_SCHEMA });
+    await api.native.call('db.open', { alias: WA_DB_ALIAS, path: WA_DB_PATH });
+    await api.native.call('db.transaction', {
+      alias: WA_DB_ALIAS,
+      statements: [
+        { sql: "CREATE TABLE IF NOT EXISTS messages (id TEXT PRIMARY KEY, chat_id TEXT NOT NULL, from_me INTEGER NOT NULL, body TEXT, type TEXT, timestamp INTEGER, quoted_msg_id TEXT, has_reaction INTEGER DEFAULT 0, raw_json TEXT, created_at INTEGER DEFAULT (strftime('%s','now')))" },
+        { sql: "CREATE INDEX IF NOT EXISTS idx_messages_chat_ts ON messages(chat_id, timestamp)" },
+        { sql: "CREATE TABLE IF NOT EXISTS media (msg_id TEXT PRIMARY KEY, mime TEXT, size INTEGER, filename TEXT, media_type TEXT, width INTEGER, height INTEGER, duration INTEGER, created_at INTEGER DEFAULT (strftime('%s','now')))" }
+      ]
+    });
     waLog(api, 'INFO', 'Схема wa.db проверена/создана');
     return true;
   } catch (e) {
@@ -86,7 +102,7 @@ async function ensureDbSchema(api) {
 async function getLastTimestamp(api, chatId) {
   try {
     const res = await api.native.call('db.query', {
-      path: WA_DB_PATH,
+      alias: WA_DB_ALIAS,
       sql: 'SELECT MAX(timestamp) as last_ts FROM messages WHERE chat_id = ?',
       params: [chatId]
     });
@@ -104,7 +120,7 @@ async function getLastTimestamp(api, chatId) {
 async function getMessageIdByTimestamp(api, chatId, timestamp) {
   try {
     const res = await api.native.call('db.query', {
-      path: WA_DB_PATH,
+      alias: WA_DB_ALIAS,
       sql: 'SELECT id FROM messages WHERE chat_id = ? AND timestamp = ? LIMIT 1',
       params: [chatId, timestamp]
     });
@@ -128,8 +144,8 @@ async function saveMessage(api, msg, chatId) {
   const rawJson = JSON.stringify(msg);
 
   try {
-    await api.native.call('db.exec', {
-      path: WA_DB_PATH,
+    await api.native.call('db.execute', {
+      alias: WA_DB_ALIAS,
       sql: `INSERT OR IGNORE INTO messages
             (id, chat_id, from_me, body, type, timestamp, quoted_msg_id, has_reaction, raw_json)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -145,8 +161,8 @@ async function saveMessage(api, msg, chatId) {
       const height = msg.height || msg.mediaData.height || null;
       const duration = msg.duration || msg.mediaData.duration || null;
 
-      await api.native.call('db.exec', {
-        path: WA_DB_PATH,
+      await api.native.call('db.execute', {
+        alias: WA_DB_ALIAS,
         sql: `INSERT OR IGNORE INTO media
               (msg_id, mime, size, filename, media_type, width, height, duration)
               VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -180,7 +196,7 @@ async function syncChat(api, chatId) {
         opts.id = beforeId;
       }
 
-      const batch = await WPP.chat.getMessages(chatId, opts);
+      const batch = await evalWa(api, `return await WPP.chat.getMessages(${JSON.stringify(chatId)}, ${JSON.stringify(opts)});`, 60000);
       if (!batch || batch.length === 0) break;
 
       messages = messages.concat(batch);
@@ -206,11 +222,7 @@ async function syncChat(api, chatId) {
     let afterId = lastMsgId;
 
     while (true) {
-      const batch = await WPP.chat.getMessages(chatId, {
-        count: 100,
-        direction: 'after',
-        id: afterId
-      });
+      const batch = await evalWa(api, `return await WPP.chat.getMessages(${JSON.stringify(chatId)}, ${JSON.stringify({ count: 100, direction: 'after', id: afterId })});`, 60000);
 
       if (!batch || batch.length === 0) break;
 
@@ -244,7 +256,9 @@ async function syncAllChats(api) {
     return;
   }
 
-  const chats = await WPP.chat.list();
+  const ready = await checkWaReady(api);
+  if (!ready || !ready.isReady) { waLog(api, 'ERROR', 'WPP не готов во вкладке wa: ' + JSON.stringify(ready)); return; }
+  const chats = await evalWa(api, 'return (await WPP.chat.list()).map(function(c){ return { id: { _serialized: (c.id && c.id._serialized) ? c.id._serialized : String(c.id) } }; });', 30000);
   waLog(api, 'INFO', `Найдено чатов: ${chats.length}`);
 
   let totalAdded = 0;
@@ -297,7 +311,10 @@ export async function init(api) {
     return {
       external: false,
       desktopUa: true,
+      enableNativeBridge: false,
       wideViewport: true,
+      injectOrigins: ['https://web.whatsapp.com'],
+      injectJsPaths: ['/sdcard/MyEco/plugins/whatsapp/wppconnect-wa.js'],
       injectCss: cfg.oneColumnCss ? WA_ONE_COL_CSS : '',
       logFilePath: cfg.enableWaLog ? normalizeLogPath(cfg.waLogPath) : ''
     };

@@ -51,6 +51,7 @@ export class ScreenManager {
         url: s.url || '',
         darkMode: Boolean(s.darkMode),
         desktopUa: Boolean(s.desktopUa || s.webviewOptions?.desktopUa),
+        options: s.webviewOptions || {},
         optionsJson: s.webviewOptions ? JSON.stringify(s.webviewOptions) : ''
       }));
 

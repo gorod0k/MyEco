@@ -38,7 +38,8 @@ class NativeBridge(
         fun openNativePanel(tab: String)
         fun reloadTab(tabKey: String)
         fun reloadAll()
-        fun openWebViewTab(id: String, url: String, hidden: Boolean, darkMode: Boolean, desktopUa: Boolean = false)
+        fun openWebViewTab(id: String, url: String, hidden: Boolean, darkMode: Boolean, desktopUa: Boolean = false, options: JSONObject? = null)
+        suspend fun evalInWebView(id: String, script: String, timeoutMs: Long): String
         fun showWebViewTab(id: String)
         fun closeWebViewTab(id: String)
         fun setWebViewDarkMode(id: String, enabled: Boolean)
@@ -332,10 +333,18 @@ class NativeBridge(
                 val url = params.getString("url")
                 val hidden = params.optBoolean("hidden", false)
                 val darkMode = params.optBoolean("darkMode", false)
-                val options = params.optJSONObject("options") ?: params.optJSONObject("webviewOptions")
-                val desktopUa = params.optBoolean("desktopUa", options?.optBoolean("desktopUa", false) ?: false)
-                webView.post { uiActions.openWebViewTab(targetId, url, hidden, darkMode, desktopUa) }
+                val options = params.optJSONObject("options") ?: params.optJSONObject("webviewOptions") ?: JSONObject()
+                val desktopUa = params.optBoolean("desktopUa", options.optBoolean("desktopUa", false))
+                webView.post { uiActions.openWebViewTab(targetId, url, hidden, darkMode, desktopUa, options) }
                 JSONObject().put("ok", true)
+            }
+            "webview.eval" -> {
+                val targetId = params.getString("id")
+                val script = params.getString("script")
+                val timeoutMs = params.optLong("timeoutMs", 30_000L).coerceIn(1_000L, 120_000L)
+                val rawJson = uiActions.evalInWebView(targetId, script, timeoutMs)
+                val parsed: Any = try { org.json.JSONTokener(rawJson).nextValue() ?: JSONObject.NULL } catch (_: Throwable) { rawJson }
+                JSONObject().put("ok", true).put("value", parsed)
             }
             "webview.show" -> {
                 val targetId = params.getString("id")

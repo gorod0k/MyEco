@@ -55,6 +55,13 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
+import org.json.JSONTokener
+import kotlin.coroutines.resume
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.delay
+import androidx.webkit.WebViewCompat
+import androidx.webkit.ScriptHandler
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -72,6 +79,7 @@ class MainActivity : Activity(), NativeBridge.UiActions {
         val url: String = "",
         val darkMode: Boolean = false,
         val desktopUa: Boolean = false,
+        val optionsJson: String = \"{}\",
         val separatorBefore: Boolean = false
     )
 
@@ -110,6 +118,9 @@ class MainActivity : Activity(), NativeBridge.UiActions {
     private val webViewLoaded = HashMap<String, Boolean>()
     private val webViewDarkMode = HashMap<String, Boolean>()
     private val webViewDesktopUa = HashMap<String, Boolean>()
+    private val webViewOptionsMap = HashMap<String, JSONObject>()
+    private val webViewDocScripts = HashMap<String, MutableList<ScriptHandler>>()
+    private val webViewInjectedSig = HashMap<String, String>()
     private var activeTabKey = "core"
     private var coreLoadFailed = false
 
@@ -127,42 +138,11 @@ class MainActivity : Activity(), NativeBridge.UiActions {
     private var fileChooserCallback: ValueCallback<Array<Uri>>? = null
     private val REQ_FILE_CHOOSER = 1004
 
-    // В классе MainActivity добавьте поле
-private var waJsContent: String? = null
-
-private fun loadWaJsContent(): String? {
-    return try {
-        val file = File("/sdcard/MyEco/plugins/whatsapp/wppconnect-wa.js")
-        if (file.exists() && file.isFile) {
-            val content = file.readText(Charsets.UTF_8)
-            log("WAJS", "Loaded wppconnect-wa.js: ${content.length} bytes")
-            content
-        } else {
-            log("WAJS", "File not found: ${file.absolutePath}")
-            null
-        }
-    } catch (t: Throwable) {
+    // В классе MainActivity добавьте поле catch (t: Throwable) {
         log("WAJS", "Read error: ${t.message}")
         null
     }
 }
-
-private fun checkWaJsInjection(tabKey: String) {
-    val wv = webViews[tabKey] ?: return
-    wv.evaluateJavascript(
-        """
-        (function(){
-          return JSON.stringify({
-            wpp: typeof window.WPP !== 'undefined',
-            isReady: window.WPP && window.WPP.isReady === true,
-            hasChat: window.WPP && typeof window.WPP.chat === 'object',
-            hasOn: window.WPP && typeof window.WPP.on === 'function'
-          });
-        })();
-        """.trimIndent()
-    ) { result ->
-        log("WAJS_CHECK", "Result: $result")
-    }
 }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
@@ -626,7 +606,7 @@ private fun checkWaJsInjection(tabKey: String) {
     }
 
     @SuppressLint("SetJavaScriptEnabled")
-    private fun getOrCreateWebView(tabKey: String): WebView {
+    private fun getOrCreateWebView(tabKey: String, enableBridge: Boolean = true): WebView {
         webViews[tabKey]?.let { return it }
 
         val wv = WebView(this)
@@ -651,31 +631,18 @@ private fun checkWaJsInjection(tabKey: String) {
         val bridge = NativeBridge(
             this, wv, tabKey, scope, configManager, dbManager, fsHelper, notifyHelper, intentHelper, avifHelper, httpHelper, this
         )
-        wv.addJavascriptInterface(bridge, "__MyEcoRaw")
+        if (enableBridge) wv.addJavascriptInterface(bridge, "__MyEcoRaw")
 
         wv.webViewClient = object : WebViewClient() {
-            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                super.onPageStarted(view, url, favicon)
-                if (url?.startsWith("https://web.whatsapp.com") == true && tabKey == "wa") {
-                    val js = waJsContent ?: loadWaJsContent()?.also { waJsContent = it }
-                    if (js != null) {
-                        // Внедрение до применения CSP страницы
-                        view?.evaluateJavascript(js, null)
-                        log("WAJS", "Injected before CSP in onPageStarted")
-                    }
-                }
-            }
             override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest): WebResourceResponse? {
                 return virtualServer.handle(request)
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
+                if (view != null) applyPageFinishedInjections(tabKey, view, url)
                 
-                if (url?.startsWith("https://web.whatsapp.com") == true && tabKey == "wa") {
-                    webViewLoaded[tabKey] = true
-                    // Проверка внедрения через 2 секунды после загрузки
-                    view?.postDelayed({ checkWaJsInjection("wa") }, 2000)
+                , 2000)
                 }
                 
                 if (url?.startsWith(VirtualServer.BASE_URL) == true) {
@@ -800,25 +767,113 @@ private fun checkWaJsInjection(tabKey: String) {
         }
     }
 
-    override fun openWebViewTab(id: String, url: String, hidden: Boolean, darkMode: Boolean, desktopUa: Boolean) {
+    override fun openWebViewTab(id: String, url: String, hidden: Boolean, darkMode: Boolean, desktopUa: Boolean, options: JSONObject?) {
+        val opts = options ?: JSONObject()
+        val effDesktop = desktopUa || opts.optBoolean("desktopUa", false)
+        val wideVp = opts.optBoolean("wideViewport", false)
+        val isTrusted = id == "core" || url.startsWith(VirtualServer.BASE_URL)
+        val enableBridge = isTrusted || opts.optBoolean("enableNativeBridge", false)
         webViewDarkMode[id] = darkMode
-        webViewDesktopUa[id] = desktopUa // <-- ДОБАВИТЬ ЭТУ СТРОКУ
-        
+        webViewDesktopUa[id] = effDesktop
+        webViewOptionsMap[id] = opts
         val existed = webViews.containsKey(id)
-        val wv = getOrCreateWebView(id)
+        val wv = getOrCreateWebView(id, enableBridge)
         applyDarkModeInternal(wv, darkMode)
-        if (desktopUa) {
+        wv.settings.useWideViewPort = wideVp
+        wv.settings.loadWithOverviewMode = wideVp
+        if (effDesktop) {
             wv.settings.userAgentString = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
         } else {
             wv.settings.userAgentString = null
         }
+        syncDocumentStartScripts(id, wv, url, opts)
         if (!hidden) showWebViewTab(id)
         if (!existed || wv.url == null) {
             webViewLoaded[id] = false
-            log("INFO", "Opening tab [$id] (hidden=$hidden, dark=$darkMode, desktopUa=$desktopUa): $url")
+            log("INFO", "Opening tab [$id] (hidden=$hidden, dark=$darkMode, desktopUa=$effDesktop, bridge=$enableBridge): $url")
             wv.loadUrl(url)
         }
     }
+
+    private fun resolveOriginsForTab(url: String, opts: JSONObject): Set<String> {
+        val out = HashSet<String>()
+        opts.optJSONArray("injectOrigins")?.let { arr -> for (i in 0 until arr.length()) { val v = arr.optString(i, "").trim().trimEnd('/'); if (v.isNotEmpty()) out.add(v) } }
+        if (out.isEmpty()) { try { val u = Uri.parse(url); if (!u.scheme.isNullOrBlank() && !u.authority.isNullOrBlank()) out.add("${u.scheme}://${u.authority}") } catch (_: Throwable) {} }
+        return out
+    }
+
+    private fun readInjectJsEntries(opts: JSONObject): List<Pair<String, String>> {
+        val res = ArrayList<Pair<String, String>>()
+        val arr = opts.optJSONArray("injectJsPaths") ?: return res
+        for (i in 0 until arr.length()) {
+            val fp = arr.optString(i, "").trim()
+            if (fp.isBlank()) continue
+            val f = File(fp)
+            if (f.exists() && f.isFile) { try { res.add(("${f.absolutePath}:${f.lastModified()}:${f.length()}") to f.readText(Charsets.UTF_8)) } catch (t: Throwable) { log("WARN", "injectJs read fail $fp: ${t.message}") } }
+        }
+        return res
+    }
+
+    private fun syncDocumentStartScripts(id: String, wv: WebView, url: String, opts: JSONObject) {
+        val entries = readInjectJsEntries(opts)
+        val sig = entries.joinToString("|") { it.first }
+        if (sig == webViewInjectedSig[id]) return
+        webViewDocScripts.remove(id)?.forEach { try { it.remove() } catch (_: Throwable) {} }
+        webViewInjectedSig[id] = sig
+        if (entries.isEmpty()) return
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            val origins = resolveOriginsForTab(url, opts)
+            if (origins.isNotEmpty()) {
+                val handlers = ArrayList<ScriptHandler>()
+                for ((_, code) in entries) { try { handlers.add(WebViewCompat.addDocumentStartJavaScript(wv, code, origins)) } catch (t: Throwable) { log("WARN", "addDocumentStartJavaScript: ${t.message}") } }
+                webViewDocScripts[id] = handlers
+            }
+        }
+    }
+
+    private fun applyPageFinishedInjections(id: String, wv: WebView, url: String?) {
+        if (url.isNullOrBlank()) return
+        val opts = webViewOptionsMap[id] ?: return
+        val origins = resolveOriginsForTab(url, opts)
+        val matched = origins.any { url.startsWith(it) }
+        if (!matched) return
+        val css = opts.optString("injectCss", "")
+        if (css.isNotBlank()) {
+            val qCss = JSONObject.quote(css)
+            wv.evaluateJavascript("(function(){var k='__myeco_injected_css';var el=document.getElementById(k);if(!el){el=document.createElement('style');el.id=k;(document.head||document.documentElement).appendChild(el);}el.textContent=$qCss;})();", null)
+        }
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            for ((_, code) in readInjectJsEntries(opts)) { wv.evaluateJavascript(code, null) }
+        }
+    }
+
+    private suspend fun evalJsOnce(wv: WebView, js: String): String = suspendCancellableCoroutine { cont ->
+        wv.post { wv.evaluateJavascript(js) { res -> if (cont.isActive) cont.resume(res ?: "null") } }
+    }
+
+    override suspend fun evalInWebView(id: String, script: String, timeoutMs: Long): String {
+        val wv = webViews[id] ?: throw IllegalStateException("WebView tab '$id' is not open")
+        val tok = "e_${System.nanoTime()}"
+        val tokQ = JSONObject.quote(tok)
+        val startJs = "(function(){window.__myEcoEvals=window.__myEcoEvals||Object.create(null);window.__myEcoEvals[$tokQ]={done:false};Promise.resolve().then(function(){return (async function(){$script})();}).then(function(v){var s;try{s=JSON.stringify(v===undefined?null:v);}catch(e){s=JSON.stringify(String(v));}window.__myEcoEvals[$tokQ]={done:true,ok:true,v:s};},function(err){var m=err&&err.message?err.message:String(err);window.__myEcoEvals[$tokQ]={done:true,ok:false,e:m};});})();"
+        evalJsOnce(wv, startJs)
+        val pollJs = "(function(){var d=window.__myEcoEvals&&window.__myEcoEvals[$tokQ];if(!d||!d.done)return '';delete window.__myEcoEvals[$tokQ];return JSON.stringify(d);})();"
+        return withTimeout(timeoutMs) {
+            while (true) {
+                delay(60)
+                val raw = evalJsOnce(wv, pollJs)
+                if (raw.isBlank() || raw == "null" || raw == "\"\"") continue
+                val decoded = JSONTokener(raw).nextValue()?.toString().orEmpty()
+                if (decoded.isBlank()) continue
+                val obj = JSONObject(decoded)
+                if (obj.optBoolean("ok", false)) return@withTimeout obj.optString("v", "null")
+                throw IllegalStateException(obj.optString("e", "WebView eval error"))
+            }
+            @Suppress("UNREACHABLE_CODE")
+            "null"
+        }
+    }
+
 
     override fun showWebViewTab(id: String) {
         if (!webViews.containsKey(id)) return
@@ -859,6 +914,7 @@ private fun checkWaJsInjection(tabKey: String) {
                     url = o.optString("url", ""),
                     darkMode = o.optBoolean("darkMode", false),
                         desktopUa = o.optBoolean("desktopUa", false),
+                        optionsJson = (o.optJSONObject(\"options\") ?: o.optJSONObject(\"webviewOptions\") ?: JSONObject()).toString(),
                     separatorBefore = o.optBoolean("separatorBefore", false)
                 )
             )
@@ -926,7 +982,7 @@ private fun checkWaJsInjection(tabKey: String) {
     private fun onMenuItemSelected(item: MenuItemSpec) {
         hideMenu()
         when (item.kind) {
-            "webview" -> openWebViewTab(item.tabId, item.url, hidden = false, darkMode = item.darkMode, desktopUa = item.desktopUa)
+            "webview" -> openWebViewTab(item.tabId, item.url, hidden = false, darkMode = item.darkMode, desktopUa = item.desktopUa, options = try { JSONObject(item.optionsJson) } catch (_: Exception) { JSONObject() })
             "reload" -> reloadTab(activeTabKey)
             "action" -> {
                 showWebViewTab("core")
