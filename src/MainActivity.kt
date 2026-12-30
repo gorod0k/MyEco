@@ -806,6 +806,7 @@ class MainActivity : Activity(), NativeBridge.UiActions {
     }
 
     private fun syncDocumentStartScripts(id: String, wv: WebView, url: String, opts: JSONObject) {
+        if (opts.optString("injectAt", "documentStart") == "pageFinished") { webViewDocScripts.remove(id)?.forEach { try { it.remove() } catch (_: Throwable) {} }; webViewInjectedSig.remove(id); return }
         val entries = readInjectJsEntries(opts)
         val sig = entries.joinToString("|") { it.first }
         if (sig == webViewInjectedSig[id]) return
@@ -833,7 +834,7 @@ class MainActivity : Activity(), NativeBridge.UiActions {
             val qCss = JSONObject.quote(css)
             wv.evaluateJavascript("(function(){var k='__myeco_injected_css';var el=document.getElementById(k);if(!el){el=document.createElement('style');el.id=k;(document.head||document.documentElement).appendChild(el);}el.textContent=$qCss;})();", null)
         }
-        if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+        if (opts.optString("injectAt", "documentStart") == "pageFinished" || !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
             for ((_, code) in readInjectJsEntries(opts)) { wv.evaluateJavascript(code, null) }
         }
     }

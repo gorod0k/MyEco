@@ -64,7 +64,7 @@ async function evalWa(api, script, timeoutMs = 45000) {
 }
 
 async function checkWaReady(api) {
-  return await evalWa(api, 'return { wpp: typeof window.WPP !== "undefined", isReady: !!(window.WPP && window.WPP.isReady), hasChat: !!(window.WPP && typeof window.WPP.chat === "object") };', 10000);
+  return await evalWa(api, 'return { wpp: typeof window.WPP !== "undefined", isReady: !!(window.WPP && window.WPP.isReady), hasChat: !!(window.WPP && typeof window.WPP.chat === "object"), isFullReady: !!(window.WPP && window.WPP.isFullReady), isInjected: !!(window.WPP && window.WPP.webpack && window.WPP.webpack.isInjected) };', 10000);
 }
 
 function sleep(ms) {
@@ -259,7 +259,8 @@ async function syncAllChats(api) {
     return;
   }
 
-  const ready = await checkWaReady(api);
+  let ready = await checkWaReady(api);
+  for (let i = 0; i < 30 && (!ready || !ready.isReady); i++) { await sleep(500); ready = await checkWaReady(api); }
   if (!ready || !ready.isReady) { waLog(api, 'ERROR', 'WPP не готов во вкладке wa: ' + JSON.stringify(ready)); return; }
   const chats = await evalWa(api, 'return (await WPP.chat.list()).map(function(c){ return { id: { _serialized: (c.id && c.id._serialized) ? c.id._serialized : String(c.id) } }; });', 30000);
   waLog(api, 'INFO', `Найдено чатов: ${chats.length}`);
@@ -320,6 +321,7 @@ export async function init(api) {
       wideViewport: true,
       injectOrigins: ['https://web.whatsapp.com'],
       injectJsPaths: ['/sdcard/MyEco/plugins/whatsapp/wppconnect-wa.js'],
+      injectAt: 'pageFinished',
       injectCss: cfg.oneColumnCss ? WA_ONE_COL_CSS : '',
       logFilePath: cfg.enableWaLog ? normalizeLogPath(cfg.waLogPath) : ''
     };
