@@ -172,28 +172,59 @@ async function saveMessage(api, msg, chatId) {
 // ========== Синхронизация одного чата ==========
 
 function buildGetMessagesScript(chatId, opts) {
-  return `var raw = await WPP.chat.getMessages(${JSON.stringify(chatId)}, ${JSON.stringify(opts)}); if (!Array.isArray(raw)) return []; return raw.map(function(m){ var id = (m && m.id && m.id._serialized) ? m.id._serialized : String((m && m.id) || ""); var isTxt = !!(m && (m.type === "chat" || m.type === "revoked")); var b = (m && (m.body || m.caption)) || ""; if (!isTxt && typeof b === "string" && b.length > 500) b = ""; var md = (m && m.mediaData) || null; var q = null; if (m && m.quotedMsgId) q = (typeof m.quotedMsgId === "object" && m.quotedMsgId._serialized) ? m.quotedMsgId._serialized : String(m.quotedMsgId); return { id: { _serialized: id }, fromMe: !!(m && m.fromMe), body: typeof b === "string" ? b : "", caption: (m && typeof m.caption === "string") ? m.caption : "", type: (m && m.type) || "unknoid && m.id._serialized;
+  return "var raw = await WPP.chat.getMessages(" + JSON.stringify(chatId) + ", " + JSON.stringify(opts) + ");" +
+    "if (!Array.isArray(raw)) return [];" +
+    "return raw.map(function(m) {" +
+    "var id = (m && m.id && m.id._serialized) ? m.id._serialized : String((m && m.id) || '');" +
+    "var isTxt = !!(m && (m.type === 'chat' || m.type === 'revoked'));" +
+    "var b = (m && (m.body || m.caption)) || '';" +
+    "if (!isTxt && typeof b === 'string' && b.length > 500) b = '';" +
+    "var md = (m && m.mediaData) || null;" +
+    "var q = null;" +
+    "if (m && m.quotedMsgId) q = (typeof m.quotedMsgId === 'object' && m.quotedMsgId._serialized) ? m.quotedMsgId._serialized : String(m.quotedMsgId);" +
+    "return { id: { _serialized: id }, fromMe: !!(m && m.fromMe), body: typeof b === 'string' ? b : '', caption: (m && typeof m.caption === 'string') ? m.caption : '', type: (m && m.type) || 'unknown', t: (m && Number(m.t)) || 0, quotedMsgId: q, hasReaction: !!(m && m.hasReaction), mimetype: (m && m.mimetype) || (md && md.mimetype) || null, size: (m && m.size) || (md && md.size) || null, filename: (m && m.filename) || (md && md.filename) || null, width: (m && m.width) || (md && md.width) || null, height: (m && m.height) || (md && md.height) || null, duration: (m && m.duration) || (md && md.duration) || null, hasMedia: !!md };" +
+    "});";
+}
+
+async function syncChat(api, chatId) {
+  const lastTs = await getLastTimestamp(api, chatId);
+  const seenIds = new Set();
+  let messages = [];
+  let batchCount = 0;
+  if (lastTs === null) {
+    waLog(api, "INFO", "[" + chatId + "] История отсутствует, импорт сообщений...");
+    let beforeId = null;
+    while (true) {
+      const opts = { count: 100 };
+      if (beforeId) { opts.direction = "before"; opts.id = beforeId; }
+      const batch = await evalWa(api, buildGetMessagesScript(chatId, opts), 25000);
+      if (!Array.isArray(batch)) { waLog(api, "ERROR", "[" + chatId + "] Некорректный ответ getMessages: " + typeof batch); break; }
+      batchCount++;
+      let newInBatch = 0;
+      let oldest = null;
+      for (const m of batch) {
+        const mid = m && m.id && m.id._serialized;
         if (!mid || seenIds.has(mid)) continue;
         seenIds.add(mid);
         messages.push(m);
         newInBatch++;
         if (!oldest || (Number(m.t) || 0) < (Number(oldest.t) || 0)) oldest = m;
       }
-      waLog(api, 'INFO', `[${chatId}] Батч #${batchCount}: получено ${batch.length}, новых ${newInBatch}`);
+      waLog(api, "INFO", "[" + chatId + "] Батч #" + batchCount + ": получено " + batch.length + ", новых " + newInBatch);
       if (WA_SYNC_TEST_SINGLE_BATCH) break;
       if (batch.length < 100 || newInBatch === 0 || !oldest) break;
       beforeId = oldest.id._serialized;
       await sleep(1500);
     }
-    waLog(api, 'INFO', `[${chatId}] Получено ${messages.length} сообщений (${batchCount} батчей)`);
+    waLog(api, "INFO", "[" + chatId + "] Получено " + messages.length + " сообщений (" + batchCount + " батчей)");
   } else {
     const lastMsgId = await getMessageIdByTimestamp(api, chatId, lastTs);
-    if (!lastMsgId) { waLog(api, 'WARN', `[${chatId}] Не найден ID для timestamp ${lastTs}, пропуск`); return { added: 0, total: 0 }; }
-    waLog(api, 'INFO', `[${chatId}] Инкрементальная синхронизация после ${lastTs}...`);
+    if (!lastMsgId) { waLog(api, "WARN", "[" + chatId + "] Не найден ID для timestamp " + lastTs + ", пропуск"); return { added: 0, total: 0 }; }
+    waLog(api, "INFO", "[" + chatId + "] Инкрементальная синхронизация после " + lastTs + "...");
     let afterId = lastMsgId;
     while (true) {
-      const batch = await evalWa(api, buildGetMessagesScript(chatId, { count: 100, direction: 'after', id: afterId }), 25000);
-      if (!Array.isArray(batch)) { waLog(api, 'ERROR', `[${chatId}] Некорректный ответ getMessages: ${typeof batch}`); break; }
+      const batch = await evalWa(api, buildGetMessagesScript(chatId, { count: 100, direction: "after", id: afterId }), 25000);
+      if (!Array.isArray(batch)) { waLog(api, "ERROR", "[" + chatId + "] Некорректный ответ getMessages: " + typeof batch); break; }
       batchCount++;
       let newInBatch = 0;
       let newest = null;
@@ -205,17 +236,17 @@ function buildGetMessagesScript(chatId, opts) {
         newInBatch++;
         if (!newest || (Number(m.t) || 0) > (Number(newest.t) || 0)) newest = m;
       }
-      waLog(api, 'INFO', `[${chatId}] Батч #${batchCount}: получено ${batch.length}, новых ${newInBatch}`);
+      waLog(api, "INFO", "[" + chatId + "] Батч #" + batchCount + ": получено " + batch.length + ", новых " + newInBatch);
       if (WA_SYNC_TEST_SINGLE_BATCH) break;
       if (batch.length < 100 || newInBatch === 0 || !newest) break;
       afterId = newest.id._serialized;
       await sleep(1500);
     }
-    waLog(api, 'INFO', `[${chatId}] Получено ${messages.length} новых сообщений`);
+    waLog(api, "INFO", "[" + chatId + "] Получено " + messages.length + " новых сообщений");
   }
   let added = 0;
   for (const msg of messages) { if (await saveMessage(api, msg, chatId)) added++; }
-  waLog(api, 'INFO', `[${chatId}] Сохранено: ${added} из ${messages.length}`);
+  waLog(api, "INFO", "[" + chatId + "] Сохранено: " + added + " из " + messages.length);
   return { added, total: messages.length };
 }
 
