@@ -79,7 +79,7 @@ class MainActivity : Activity(), NativeBridge.UiActions {
         val url: String = "",
         val darkMode: Boolean = false,
         val desktopUa: Boolean = false,
-        val optionsJson: String = \"{}\",
+        val optionsJson: String = "{}",
         val separatorBefore: Boolean = false
     )
 
@@ -137,13 +137,6 @@ class MainActivity : Activity(), NativeBridge.UiActions {
     private val keepScreenTags = HashSet<String>()
     private var fileChooserCallback: ValueCallback<Array<Uri>>? = null
     private val REQ_FILE_CHOOSER = 1004
-
-    // В классе MainActivity добавьте поле catch (t: Throwable) {
-        log("WAJS", "Read error: ${t.message}")
-        null
-    }
-}
-}
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
@@ -641,9 +634,7 @@ class MainActivity : Activity(), NativeBridge.UiActions {
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
                 if (view != null) applyPageFinishedInjections(tabKey, view, url)
-                
-                , 2000)
-                }
+
                 
                 if (url?.startsWith(VirtualServer.BASE_URL) == true) {
                     webViewLoaded[tabKey] = true
@@ -914,7 +905,7 @@ class MainActivity : Activity(), NativeBridge.UiActions {
                     url = o.optString("url", ""),
                     darkMode = o.optBoolean("darkMode", false),
                         desktopUa = o.optBoolean("desktopUa", false),
-                        optionsJson = (o.optJSONObject(\"options\") ?: o.optJSONObject(\"webviewOptions\") ?: JSONObject()).toString(),
+                        optionsJson = (o.optJSONObject("options") ?: o.optJSONObject("webviewOptions") ?: JSONObject()).toString(),
                     separatorBefore = o.optBoolean("separatorBefore", false)
                 )
             )
