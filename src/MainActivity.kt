@@ -126,6 +126,44 @@ class MainActivity : Activity(), NativeBridge.UiActions {
     private var fileChooserCallback: ValueCallback<Array<Uri>>? = null
     private val REQ_FILE_CHOOSER = 1004
 
+    // В классе MainActivity добавьте поле
+private var waJsContent: String? = null
+
+private fun loadWaJsContent(): String? {
+    return try {
+        val file = File("/sdcard/MyEco/plugins/whatsapp/wppconnect-wa.js")
+        if (file.exists() && file.isFile) {
+            val content = file.readText(Charsets.UTF_8)
+            log("WAJS", "Loaded wppconnect-wa.js: ${content.length} bytes")
+            content
+        } else {
+            log("WAJS", "File not found: ${file.absolutePath}")
+            null
+        }
+    } catch (t: Throwable) {
+        log("WAJS", "Read error: ${t.message}")
+        null
+    }
+}
+
+private fun checkWaJsInjection(tabKey: String) {
+    val wv = webViews[tabKey] ?: return
+    wv.evaluateJavascript(
+        """
+        (function(){
+          return JSON.stringify({
+            wpp: typeof window.WPP !== 'undefined',
+            isReady: window.WPP && window.WPP.isReady === true,
+            hasChat: window.WPP && typeof window.WPP.chat === 'object',
+            hasOn: window.WPP && typeof window.WPP.on === 'function'
+          });
+        })();
+        """.trimIndent()
+    ) { result ->
+        log("WAJS_CHECK", "Result: $result")
+    }
+}
+
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -615,12 +653,30 @@ class MainActivity : Activity(), NativeBridge.UiActions {
         wv.addJavascriptInterface(bridge, "__MyEcoRaw")
 
         wv.webViewClient = object : WebViewClient() {
+            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                super.onPageStarted(view, url, favicon)
+                if (url?.startsWith("https://web.whatsapp.com") == true && tabKey == "wa") {
+                    val js = waJsContent ?: loadWaJsContent()?.also { waJsContent = it }
+                    if (js != null) {
+                        // Внедрение до применения CSP страницы
+                        view?.evaluateJavascript(js, null)
+                        log("WAJS", "Injected before CSP in onPageStarted")
+                    }
+                }
+            }
             override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest): WebResourceResponse? {
                 return virtualServer.handle(request)
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
+                
+                if (url?.startsWith("https://web.whatsapp.com") == true && tabKey == "wa") {
+                    webViewLoaded[tabKey] = true
+                    // Проверка внедрения через 2 секунды после загрузки
+                    view?.postDelayed({ checkWaJsInjection("wa") }, 2000)
+                }
+                
                 if (url?.startsWith(VirtualServer.BASE_URL) == true) {
                     webViewLoaded[tabKey] = true
                     if (tabKey == "core" && !coreLoadFailed) {
