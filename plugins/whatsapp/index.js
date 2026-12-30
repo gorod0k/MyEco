@@ -13,27 +13,7 @@ const WA_ONE_COL_CSS = `
   body.wa-chat-open #side { display: none !important; }
   body:not(.wa-chat-open) #main { display: none !important; }
   body.wa-chat-open #main { width: 100vw !important; max-width: 100vw !important; min-width: 0 !important; flex: 1 1 100% !important; }
-}
-`;
-
-const DESKTOP_SPOOF_JS = `
-  (function() {
-    // 1. Подменяем User-Agent для JS
-    Object.defineProperty(navigator, 'userAgent', { get: () => 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36' });
-    Object.defineProperty(navigator, 'platform', { get: () => 'Win32' });
-    Object.defineProperty(navigator, 'maxTouchPoints', { get: () => 0 });
-    
-    // 2. Блокируем редирект на /mobile, если он вдруг происходит
-    if (window.location.pathname.startsWith('/mobile')) {
-      console.log('[WA-SPOOF] Блокируем мобильный редирект, возвращаем на /');
-      window.history.replaceState({}, '', '/');
-      window.location.reload();
-    }
-    
-    // 3. Сообщаем в лог, какой UA видит страница
-    console.log('[WA-SPOOF] Активный UA:', navigator.userAgent);
-  })();
-`;
+}`;
 
 const DEFAULTS = {
   waMediaDir: '/storage/emulated/0/Android/media/com.whatsapp/WhatsApp/Media',
@@ -83,9 +63,8 @@ export async function init(api) {
   function buildWebViewOptions() {
     return {
       external: false,
-      desktopUa: true, // <-- Теперь это будет обработано нативным кодом!
+      desktopUa: true,
       wideViewport: true,
-      injectJs: DESKTOP_SPOOF_JS,
       injectCss: cfg.oneColumnCss ? WA_ONE_COL_CSS : '',
       logFilePath: cfg.enableWaLog ? normalizeLogPath(cfg.waLogPath) : ''
     };
@@ -264,40 +243,6 @@ export async function init(api) {
     kind: 'webview',
     url: WA_URL,
     webviewOptions: buildWebViewOptions()
-  });
-
-  // 2. ДОБАВЛЯЕМ ПРЯМОЙ ВЫЗОВ ДЛЯ ДИАГНОСТИКИ
-  // Добавим кнопку в настройки, которая гарантированно передаст desktopUa: true
-  api.settings.registerSection({
-    id: 'whatsapp_debug',
-    title: 'Отладка WhatsApp',
-    order: 41, // Показываем перед основным разделом
-    render: (el) => {
-      el.innerHTML = `
-        <div style="padding: 10px; background: #20242e; border-radius: 8px; margin-bottom: 10px;">
-          <div style="font-size: 13px; color: #8b949e; margin-bottom: 8px;">
-            Если QR-код не появляется, нажмите кнопку ниже. Она вызовет нативный метод напрямую, минуя Core JS.
-          </div>
-          <button class="btn primary" id="wa-force-open">🚀 Принудительно открыть (Desktop UA)</button>
-        </div>
-      `;
-      
-      el.querySelector('#wa-force-open').onclick = async () => {
-        api.native.call('system.toast', { text: 'Открываю с принудительным Desktop UA...' });
-        
-        // ПРЯМОЙ ВЫЗОВ НАТИВНОГО МЕТОДА
-        await api.native.call('webview.open', {
-          id: 'wa',
-          url: WA_URL,
-          hidden: false,
-          darkMode: false,
-          desktopUa: true, // ЖЕСТКО ЗАДАЕМ
-        });
-        
-        // Дополнительно форсируем применение настроек, если экран уже был создан
-        await api.native.call('webview.reload', { id: 'wa' });
-      };
-    }
   });
 
   // Регистрация экрана WA Медиа
