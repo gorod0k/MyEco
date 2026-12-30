@@ -66,23 +66,32 @@ class DbManager {
 
     suspend fun open(alias: String, path: String) = withContext(dispatcherFor(alias)) {
         require(path.isNotBlank()) { "Path is required" }
-        dbs.remove(alias)?.let { old ->
-            if (old.db.isOpen) {
-                while (old.db.inTransaction()) old.db.endTransaction()
-                old.db.close()
-            }
-        }
         val file = File(path)
-        file.parentFile?.let { if (!it.exists()) it.mkdirs() }
+        val targetCanonical = try { file.canonicalFile } catch (_: Exception) { file.absoluteFile }
+        val existing = dbs[alias]
+        val alreadyOpenSame = existing != null && existing.db.isOpen && try {
+            File(existing.path).canonicalFile == targetCanonical
+        } catch (_: Exception) {
+            existing.path == file.absolutePath
+        }
+        if (!alreadyOpenSame) {
+            dbs.remove(alias)?.let { old ->
+                if (old.db.isOpen) {
+                    while (old.db.inTransaction()) old.db.endTransaction()
+                    old.db.close()
+                }
+            }
+            file.parentFile?.let { if (!it.exists()) it.mkdirs() }
 
-        val db = SQLiteDatabase.openDatabase(
-            file.absolutePath,
-            null,
-            SQLiteDatabase.OPEN_READWRITE or SQLiteDatabase.CREATE_IF_NECESSARY
-        )
-        db.enableWriteAheadLogging()
-        db.execSQL("PRAGMA foreign_keys = ON;")
-        dbs[alias] = DbEntry(db, file.absolutePath)
+            val db = SQLiteDatabase.openDatabase(
+                file.absolutePath,
+                null,
+                SQLiteDatabase.OPEN_READWRITE or SQLiteDatabase.CREATE_IF_NECESSARY
+            )
+            db.enableWriteAheadLogging()
+            db.execSQL("PRAGMA foreign_keys = ON;")
+            dbs[alias] = DbEntry(db, file.absolutePath)
+        }
     }
 
     suspend fun close(alias: String) = withContext(dispatcherFor(alias)) {
