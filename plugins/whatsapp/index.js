@@ -21,6 +21,7 @@ const DEFAULTS = {
 // ========== Конфигурация БД ==========
 const WA_DB_PATH = '/sdcard/MyEco/data/wa.db';
 const WA_DB_ALIAS = 'wa_db';
+const waLogState = { enabled: false, path: '/sdcard/MyEco/tmp/WA.log' };
 
 // ========== ВРЕМЕННЫЙ ОГРАНИЧИТЕЛЬ ДЛЯ ТЕСТА ==========
 // true — синхронизация остановится после первого запроса getMessages
@@ -74,6 +75,10 @@ function waLog(api, level, msg) {
   if (level === 'ERROR') console.error('[WA-SYNC]', msg);
   else if (level === 'WARN') console.warn('[WA-SYNC]', msg);
   else console.log('[WA-SYNC]', msg);
+  if (waLogState.enabled && api && api.native && api.native.call) {
+    const ts = new Date().toISOString().replace('T', ' ').slice(0, 19);
+    api.native.call('fs.appendText', { path: waLogState.path, text: `[${ts}][${level}] ${msg}\n` }).catch(() => {});
+  }
 }
 
 // ========== Инициализация схемы БД ==========
@@ -134,42 +139,29 @@ async function getMessageIdByTimestamp(api, chatId, timestamp) {
 // ========== Сохранение сообщения в БД ==========
 
 async function saveMessage(api, msg, chatId) {
-  const id = msg.id?._serialized || String(msg.id);
+  const id = (msg.id && msg.id._serialized) ? msg.id._serialized : String(msg.id || '');
+  if (!id) return false;
   const fromMe = msg.fromMe ? 1 : 0;
   const body = msg.body || msg.caption || '';
   const type = msg.type || 'unknown';
-  const timestamp = msg.t || 0;
+  const timestamp = Number(msg.t) || 0;
   const quotedMsgId = msg.quotedMsgId || null;
   const hasReaction = msg.hasReaction ? 1 : 0;
   const rawJson = JSON.stringify(msg);
-
   try {
     await api.native.call('db.execute', {
       alias: WA_DB_ALIAS,
-      sql: `INSERT OR IGNORE INTO messages
-            (id, chat_id, from_me, body, type, timestamp, quoted_msg_id, has_reaction, raw_json)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      sql: "INSERT OR IGNORE INTO messages (id, chat_id, from_me, body, type, timestamp, quoted_msg_id, has_reaction, raw_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
       params: [id, chatId, fromMe, body, type, timestamp, quotedMsgId, hasReaction, rawJson]
     });
-
-    // Сохранение метаданных медиа (если есть)
-    if (msg.mediaData && (msg.type === 'image' || msg.type === 'video' || msg.type === 'document' || msg.type === 'audio')) {
-      const mime = msg.mimetype || msg.mediaData.mimetype || null;
-      const size = msg.size || msg.mediaData.size || null;
-      const filename = msg.filename || msg.mediaData.filename || null;
-      const width = msg.width || msg.mediaData.width || null;
-      const height = msg.height || msg.mediaData.height || null;
-      const duration = msg.duration || msg.mediaData.duration || null;
-
+    if ((msg.hasMedia || msg.mediaData) && (type === 'image' || type === 'video' || type === 'document' || type === 'audio')) {
+      const md = msg.mediaData || {};
       await api.native.call('db.execute', {
         alias: WA_DB_ALIAS,
-        sql: `INSERT OR IGNORE INTO media
-              (msg_id, mime, size, filename, media_type, width, height, duration)
-              VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-        params: [id, mime, size, filename, type, width, height, duration]
+        sql: "INSERT OR IGNORE INTO media (msg_id, mime, size, filename, media_type, width, height, duration) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        params: [id, msg.mimetype || md.mimetype || null, msg.size || md.size || null, msg.filename || md.filename || null, type, msg.width || md.width || null, msg.height || md.height || null, msg.duration || md.duration || null]
       });
     }
-
     return true;
   } catch (e) {
     waLog(api, 'ERROR', `Ошибка сохранения ${id}: ${e.message || e}`);
@@ -179,70 +171,50 @@ async function saveMessage(api, msg, chatId) {
 
 // ========== Синхронизация одного чата ==========
 
-async function syncChat(api, chatId) {
-  const lastTs = await getLastTimestamp(api, chatId);
-  let messages = [];
-
-  if (lastTs === null) {
-    // История отсутствует — импортируем всё (батчами по 100)
-    waLog(api, 'INFO', `[${chatId}] История отсутствует, импорт всех сообщений...`);
-    let beforeId = null;
-    let batchCount = 0;
-
-    while (true) {
-      const opts = { count: 100 };
-      if (beforeId) {
-        opts.direction = 'before';
-        opts.id = beforeId;
+function buildGetMessagesScript(chatId, opts) {
+  return `var raw = await WPP.chat.getMessages(${JSON.stringify(chatId)}, ${JSON.stringify(opts)}); if (!Array.isArray(raw)) return []; return raw.map(function(m){ var id = (m && m.id && m.id._serialized) ? m.id._serialized : String((m && m.id) || ""); var isTxt = !!(m && (m.type === "chat" || m.type === "revoked")); var b = (m && (m.body || m.caption)) || ""; if (!isTxt && typeof b === "string" && b.length > 500) b = ""; var md = (m && m.mediaData) || null; var q = null; if (m && m.quotedMsgId) q = (typeof m.quotedMsgId === "object" && m.quotedMsgId._serialized) ? m.quotedMsgId._serialized : String(m.quotedMsgId); return { id: { _serialized: id }, fromMe: !!(m && m.fromMe), body: typeof b === "string" ? b : "", caption: (m && typeof m.caption === "string") ? m.caption : "", type: (m && m.type) || "unknoid && m.id._serialized;
+        if (!mid || seenIds.has(mid)) continue;
+        seenIds.add(mid);
+        messages.push(m);
+        newInBatch++;
+        if (!oldest || (Number(m.t) || 0) < (Number(oldest.t) || 0)) oldest = m;
       }
-
-      const batch = await evalWa(api, `return await WPP.chat.getMessages(${JSON.stringify(chatId)}, ${JSON.stringify(opts)});`, 60000);
-      if (!batch || batch.length === 0) break;
-
-      messages = messages.concat(batch);
-      batchCount++;
-
-      // Задержка между запросами к WA API
+      waLog(api, 'INFO', `[${chatId}] Батч #${batchCount}: получено ${batch.length}, новых ${newInBatch}`);
+      if (WA_SYNC_TEST_SINGLE_BATCH) break;
+      if (batch.length < 100 || newInBatch === 0 || !oldest) break;
+      beforeId = oldest.id._serialized;
       await sleep(1500);
-
-      if (batch.length < 100) break;
-      beforeId = batch[batch.length - 1].id?._serialized || String(batch[batch.length - 1].id);
     }
-
     waLog(api, 'INFO', `[${chatId}] Получено ${messages.length} сообщений (${batchCount} батчей)`);
   } else {
-    // История есть — получаем только сообщения после последней метки
     const lastMsgId = await getMessageIdByTimestamp(api, chatId, lastTs);
-    if (!lastMsgId) {
-      waLog(api, 'WARN', `[${chatId}] Не найден ID для timestamp ${lastTs}, пропуск`);
-      return { added: 0, skipped: 0 };
-    }
-
+    if (!lastMsgId) { waLog(api, 'WARN', `[${chatId}] Не найден ID для timestamp ${lastTs}, пропуск`); return { added: 0, total: 0 }; }
     waLog(api, 'INFO', `[${chatId}] Инкрементальная синхронизация после ${lastTs}...`);
     let afterId = lastMsgId;
-
     while (true) {
-      const batch = await evalWa(api, `return await WPP.chat.getMessages(${JSON.stringify(chatId)}, ${JSON.stringify({ count: 100, direction: 'after', id: afterId })});`, 60000);
-
-      if (!batch || batch.length === 0) break;
-
-      messages = messages.concat(batch);
+      const batch = await evalWa(api, buildGetMessagesScript(chatId, { count: 100, direction: 'after', id: afterId }), 25000);
+      if (!Array.isArray(batch)) { waLog(api, 'ERROR', `[${chatId}] Некорректный ответ getMessages: ${typeof batch}`); break; }
+      batchCount++;
+      let newInBatch = 0;
+      let newest = null;
+      for (const m of batch) {
+        const mid = m && m.id && m.id._serialized;
+        if (!mid || seenIds.has(mid)) continue;
+        seenIds.add(mid);
+        messages.push(m);
+        newInBatch++;
+        if (!newest || (Number(m.t) || 0) > (Number(newest.t) || 0)) newest = m;
+      }
+      waLog(api, 'INFO', `[${chatId}] Батч #${batchCount}: получено ${batch.length}, новых ${newInBatch}`);
+      if (WA_SYNC_TEST_SINGLE_BATCH) break;
+      if (batch.length < 100 || newInBatch === 0 || !newest) break;
+      afterId = newest.id._serialized;
       await sleep(1500);
-
-      if (batch.length < 100) break;
-      afterId = batch[batch.length - 1].id?._serialized || String(batch[batch.length - 1].id);
     }
-
     waLog(api, 'INFO', `[${chatId}] Получено ${messages.length} новых сообщений`);
   }
-
-  // Сохранение в БД
   let added = 0;
-  for (const msg of messages) {
-    const ok = await saveMessage(api, msg, chatId);
-    if (ok) added++;
-  }
-
+  for (const msg of messages) { if (await saveMessage(api, msg, chatId)) added++; }
   waLog(api, 'INFO', `[${chatId}] Сохранено: ${added} из ${messages.length}`);
   return { added, total: messages.length };
 }
@@ -306,6 +278,8 @@ function normalizeLogPath(p) {
 export async function init(api) {
   let cfg = await api.settings.loadPluginConfig('whatsapp', DEFAULTS);
   cfg.waLogPath = normalizeLogPath(cfg.waLogPath);
+  waLogState.enabled = Boolean(cfg.enableWaLog);
+  waLogState.path = cfg.waLogPath;
 
   function buildWebViewOptions() {
     return {
@@ -362,6 +336,8 @@ export async function init(api) {
         };
         await api.settings.savePluginConfig('whatsapp', next);
         cfg = next;
+        waLogState.enabled = Boolean(cfg.enableWaLog);
+        waLogState.path = normalizeLogPath(cfg.waLogPath);
         api.screens.updateScreenOptions('wa', {
           desktopUa: true,
           webviewOptions: buildWebViewOptions()
