@@ -38,7 +38,7 @@ class NativeBridge(
         fun openNativePanel(tab: String)
         fun reloadTab(tabKey: String)
         fun reloadAll()
-        fun openWebViewTab(id: String, url: String, hidden: Boolean, darkMode: Boolean)
+        fun openWebViewTab(id: String, url: String, hidden: Boolean, darkMode: Boolean, desktopUa: Boolean = false)
         fun showWebViewTab(id: String)
         fun closeWebViewTab(id: String)
         fun setWebViewDarkMode(id: String, enabled: Boolean)
