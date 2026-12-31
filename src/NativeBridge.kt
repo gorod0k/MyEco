@@ -50,6 +50,8 @@ class NativeBridge(
         fun setActiveMenuId(activeId: String)
         fun getLogsSnapshot(): List<String>
         fun clearLogs()
+        fun consumePendingShare(): JSONObject?
+        fun setShareTempDir(path: String)
         fun log(level: String, message: String)
     }
 
@@ -393,6 +395,12 @@ class NativeBridge(
                 webView.post { uiActions.setActiveMenuId(activeId) }
                 JSONObject().put("ok", true)
             }
+            "share.consumePending" -> uiActions.consumePendingShare() ?: JSONObject().put("empty", true)
+            "share.setTempDir" -> {
+                uiActions.setShareTempDir(params.getString("path"))
+                JSONObject().put("ok", true)
+            }
+
             "system.toast" -> {
                 val text = params.optString("text", "")
                 webView.post { Toast.makeText(activity, text, Toast.LENGTH_SHORT).show() }

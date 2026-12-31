@@ -87,6 +87,7 @@ class MainActivity : Activity(), NativeBridge.UiActions {
     private lateinit var fsHelper: FsHelper
     private lateinit var notifyHelper: NotificationHelper
     private lateinit var intentHelper: IntentHelper
+    private lateinit var shareHelper: ShareHelper
     private lateinit var avifHelper: AvifHelper
     private lateinit var httpHelper: HttpHelper
     private val dbManager = DbManager.shared
@@ -133,6 +134,8 @@ class MainActivity : Activity(), NativeBridge.UiActions {
     private var startupHandled = false
     private var lastNativeBackMs = 0L
     private var pendingNotifyEvent: Pair<String, JSONObject>? = null
+    private var pendingSharePayload: JSONObject? = null
+    private var deferredShareIntent: Intent? = null
     private var initialized = false
     private val keepScreenTags = HashSet<String>()
     private var fileChooserCallback: ValueCallback<Array<Uri>>? = null
@@ -215,6 +218,7 @@ class MainActivity : Activity(), NativeBridge.UiActions {
         fsHelper = FsHelper(this)
         notifyHelper = NotificationHelper(this)
         intentHelper = IntentHelper(this)
+        shareHelper = ShareHelper(this)
         avifHelper = AvifHelper(this)
         httpHelper = HttpHelper()
         virtualServer = VirtualServer(
@@ -255,11 +259,15 @@ class MainActivity : Activity(), NativeBridge.UiActions {
         getOrCreateWebView("core")
         setupBackNavigation()
         captureNotificationIntent(intent)
+        captureShareIntent(intent)
     }
 
     override fun onNewIntent(intent: Intent?) {
         super.onNewIntent(intent)
-        if (initialized && intent != null) captureNotificationIntent(intent)
+        if (initialized && intent != null) {
+            captureNotificationIntent(intent)
+            captureShareIntent(intent)
+        }
     }
 
     override fun onResume() {
@@ -275,6 +283,7 @@ class MainActivity : Activity(), NativeBridge.UiActions {
 
         permissionBanner.visibility = View.GONE
         webViewContainer.visibility = View.VISIBLE
+        deferredShareIntent?.let { def -> deferredShareIntent = null; captureShareIntent(def) }
         fabButton.visibility = View.VISIBLE
         setKeepScreenOn("vault_service", VaultCompressService.isRunning)
         setKeepScreenOn("dup_service", DupScanService.isRunning)
@@ -1252,6 +1261,47 @@ class MainActivity : Activity(), NativeBridge.UiActions {
             setColor(Color.parseColor(if (active) "#3b82f6" else "#CC22262F"))
             cornerRadius = dp(8).toFloat()
         }
+    }
+
+
+    private fun captureShareIntent(incoming: Intent?) {
+        if (incoming == null || !shareHelper.isShareIntent(incoming)) return
+        if (!hasStoragePermission()) {
+            deferredShareIntent = Intent(incoming)
+            incoming.action = null
+            return
+        }
+
+        val copyIntent = Intent(incoming)
+        incoming.action = null
+        val prevTab = if (webViewLoaded["core"] == true && !coreLoadFailed) activeTabKey else "core"
+
+        scope.launch(Dispatchers.IO) {
+            try {
+                val payload = shareHelper.resolveIntent(copyIntent) ?: return@launch
+                payload.put("prevTab", prevTab)
+                runOnUiThread {
+                    if (webViewLoaded["core"] == true && !coreLoadFailed) {
+                        showWebViewTab("core")
+                        emitToJs("core", "system:share-received", payload)
+                    } else {
+                        pendingSharePayload = payload
+                    }
+                }
+            } catch (t: Throwable) {
+                log("SHARE_ERR", t.message ?: "Share resolve failed")
+            }
+        }
+    }
+
+    override fun consumePendingShare(): JSONObject? {
+        val p = pendingSharePayload
+        pendingSharePayload = null
+        return p
+    }
+
+    override fun setShareTempDir(path: String) {
+        shareHelper.setTempDir(path)
     }
 
     private fun captureNotificationIntent(intent: Intent) {

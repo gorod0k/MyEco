@@ -127,6 +127,8 @@ export async function init(api) {
   cfg.trashOriginalsOnCompress = cfg.trashOriginalsOnCompress !== false;
 
   let closeOverlayFn = null;
+  let activeFormHooks = null;
+  let formSubmitted = false;
   let closeSummaryFn = null;
   let closeCompressModalFn = null;
   let cancelLoadFn = null;
@@ -433,7 +435,8 @@ export async function init(api) {
     isInsideVault,
     getPathCandidates,
     openDb,
-    moveToVaultTrash
+    moveToVaultTrash,
+    openVaultForm
   };
 
   api.settings.registerSection({
@@ -934,7 +937,9 @@ export async function init(api) {
     };
   }
 
-  async function openVaultForm(paths) {
+  async function openVaultForm(paths, opts = {}) {
+    activeFormHooks = opts || null;
+    formSubmitted = false;
     if (!cfg.vaultDir || !cfg.dbPath) {
       api.native.call('system.toast', { text: 'Настройте vaultDir и dbPath в Настройках' });
       api.screens.activate('settings', true);
@@ -946,6 +951,8 @@ export async function init(api) {
       tableCols = await openDb();
     } catch (err) {
       api.native.call('system.toast', { text: err.message });
+      activeFormHooks?.onCancel?.();
+      activeFormHooks = null;
       return;
     }
 
@@ -1029,7 +1036,11 @@ export async function init(api) {
       cancelLoadFn = null;
     }
 
-    if (canceled) return;
+    if (canceled) {
+      activeFormHooks?.onCancel?.();
+      activeFormHooks = null;
+      return;
+    }
     renderOverlay(entries, tableCols);
   }
 
@@ -1224,10 +1235,16 @@ export async function init(api) {
       }
       extBadges.push({ entry, badge: extBadge });
 
+      const srcInfo = activeFormHooks?.sourceInfoMap?.get(entry.srcPath);
+      const srcBadge = srcInfo
+        ? (srcInfo.isOriginal
+            ? ' · <span style="color:#3fb950">Оригинал</span>'
+            : ' · <span style="color:#fbbf24">Копия (буфер)</span>')
+        : '';
       const meta = document.createElement('div');
       meta.className = 'tv-file-meta';
       meta.innerHTML = `
-        <span>${api.format.formatSize(entry.size)} · ${entry.createdStr}</span>
+        <span>${api.format.formatSize(entry.size)} · ${entry.createdStr}${srcBadge}</span>
         <span>${entry.gpsTag || '+ инд. теги'}</span>
       `;
 
@@ -1256,6 +1273,11 @@ export async function init(api) {
     const close = () => {
       overlay.remove();
       closeOverlayFn = null;
+      if (!formSubmitted) {
+        const hooks = activeFormHooks;
+        activeFormHooks = null;
+        hooks?.onCancel?.();
+      }
       flushSummaries();
     };
     closeOverlayFn = close;
@@ -1293,9 +1315,14 @@ export async function init(api) {
           useAvif,
           useVideoAv1
         });
+        formSubmitted = true;
+        const hooks = activeFormHooks;
+        activeFormHooks = null;
         close();
         if (stats.showModalNow) {
-          showSummaryModal(stats);
+          showSummaryModal(stats, () => hooks?.onSubmitted?.(entries, stats));
+        } else {
+          hooks?.onSubmitted?.(entries, stats);
         }
         api.browser.clearSelection();
         const curPath = api.store.get().currentPath;
@@ -1477,7 +1504,7 @@ export async function init(api) {
     movedNames,
     trashDir = '',
     notes
-  }) {
+  }, onAfterClose = null) {
     closeSummaryFn?.();
     const backdrop = document.createElement('div');
     backdrop.className = 'modal-backdrop';

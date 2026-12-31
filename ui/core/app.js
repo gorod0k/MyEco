@@ -188,9 +188,10 @@ async function bootstrap() {
     screens.activate('settings', false);
   }
 
-  if (screens.screens.has('notes')) {
+  if (!api.skipInitialTabSwitch && screens.screens.has('notes')) {
     screens.activate('notes', false);
   }
+  events.emit('core:ready', {});
 }
 
 bootstrap().catch((err) => {
