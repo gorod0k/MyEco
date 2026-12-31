@@ -20,6 +20,29 @@ import java.io.FileOutputStream
 import java.util.Locale
 
 class AvifHelper(private val context: Context) {
+    companion object {
+        @Volatile
+        private var cachedEncoderType: Int? = null
+
+        fun getBestEncoderType(): Int {
+            cachedEncoderType?.let { return it }
+            val hasHw = try {
+                android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS).codecInfos.any { info ->
+                    info.isEncoder && info.isHardwareAccelerated && info.supportedTypes.any {
+                        it.equals("video/av01", ignoreCase = true)
+                    }
+                }
+            } catch (_: Throwable) { false }
+            val best = if (hasHw) EncoderPreference.HARDWARE_ENCODER_PREFERRED else EncoderPreference.SOFTWARE_ENCODER_ONLY
+            cachedEncoderType = best
+            return best
+        }
+
+        fun markHardwareFailed() {
+            cachedEncoderType = EncoderPreference.SOFTWARE_ENCODER_ONLY
+        }
+    }
+
 
     private class SkipAvifException(
         val reason: String,
@@ -92,28 +115,26 @@ class AvifHelper(private val context: Context) {
 
             var encodedOk = false
             var lastErr: Throwable? = null
-            val gridCandidates = if (bitmap.width <= 1920 && bitmap.height <= 1920) {
-                booleanArrayOf(false, true)
+            val primaryEncoder = getBestEncoderType()
+            val encCandidates = if (primaryEncoder == EncoderPreference.HARDWARE_ENCODER_PREFERRED) {
+                intArrayOf(EncoderPreference.HARDWARE_ENCODER_PREFERRED, EncoderPreference.SOFTWARE_ENCODER_ONLY)
             } else {
-                booleanArrayOf(true)
+                intArrayOf(EncoderPreference.SOFTWARE_ENCODER_ONLY)
             }
-            val encoderCandidates = intArrayOf(
-                EncoderPreference.HARDWARE_ENCODER_PREFERRED,
-                EncoderPreference.SOFTWARE_ENCODER_ONLY
-            )
 
-            outer@ for (useGrid in gridCandidates) {
-                for (encType in encoderCandidates) {
-                    try {
-                        encodeWithPreference(destFile.absolutePath, bitmap, quality.coerceIn(1, 100), exifBytes, encType, useGrid)
-                        if (destFile.exists() && destFile.length() > 0L) {
-                            encodedOk = true
-                            break@outer
-                        }
-                    } catch (t: Throwable) {
-                        lastErr = t
-                        try { if (destFile.exists()) destFile.delete() } catch (_: Throwable) {}
+            for (encType in encCandidates) {
+                try {
+                    encodeWithPreference(destFile.absolutePath, bitmap, quality.coerceIn(1, 100), exifBytes, encType, true)
+                    if (destFile.exists() && destFile.length() > 0L) {
+                        encodedOk = true
+                        break
                     }
+                } catch (t: Throwable) {
+                    lastErr = t
+                    if (encType == EncoderPreference.HARDWARE_ENCODER_PREFERRED) {
+                        markHardwareFailed()
+                    }
+                    try { if (destFile.exists()) destFile.delete() } catch (_: Throwable) {}
                 }
             }
 
