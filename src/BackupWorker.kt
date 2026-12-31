@@ -203,7 +203,7 @@ class BackupWorker(
         val zf = if (password.isNotEmpty()) ZipFile(destZip, password.toCharArray()) else ZipFile(destZip)
         val params = ZipParameters().apply {
             compressionMethod = CompressionMethod.DEFLATE
-            compressionLevel = CompressionLevel.NORMAL
+            compressionLevel = CompressionLevel.ULTRA
             if (password.isNotEmpty()) {
                 isEncryptFiles = true
                 encryptionMethod = EncryptionMethod.AES
