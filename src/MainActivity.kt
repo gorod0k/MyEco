@@ -124,6 +124,7 @@ class MainActivity : Activity(), NativeBridge.UiActions {
     private val webViewInjectedSig = HashMap<String, String>()
     private var activeTabKey = "core"
     private var coreLoadFailed = false
+    private var corePluginsReady = false
 
     private var menuItems: List<MenuItemSpec> = emptyList()
     private var activeCoreMenuId = ""
@@ -923,6 +924,12 @@ class MainActivity : Activity(), NativeBridge.UiActions {
         menuItems = list
         if (activeId.isNotBlank()) activeCoreMenuId = activeId
         if (menuOverlay.visibility == View.VISIBLE) renderMenuItems()
+        corePluginsReady = true
+        pendingSharePayload?.let { payload ->
+            pendingSharePayload = null
+            showWebViewTab("core")
+            emitToJs("core", "system:share-received", payload)
+        }
     }
 
     override fun setActiveMenuId(activeId: String) {
@@ -1266,6 +1273,7 @@ class MainActivity : Activity(), NativeBridge.UiActions {
 
     private fun captureShareIntent(incoming: Intent?) {
         if (incoming == null || !shareHelper.isShareIntent(incoming)) return
+        log("SHARE", "Incoming share intent: action=${incoming.action}, type=${incoming.type}, hasPerm=${hasStoragePermission()}")
         if (!hasStoragePermission()) {
             deferredShareIntent = Intent(incoming)
             incoming.action = null
@@ -1274,14 +1282,18 @@ class MainActivity : Activity(), NativeBridge.UiActions {
 
         val copyIntent = Intent(incoming)
         incoming.action = null
-        val prevTab = if (webViewLoaded["core"] == true && !coreLoadFailed) activeTabKey else "core"
+        val prevTab = if (corePluginsReady && webViewLoaded["core"] == true && !coreLoadFailed) activeTabKey else "core"
 
         scope.launch(Dispatchers.IO) {
             try {
-                val payload = shareHelper.resolveIntent(copyIntent) ?: return@launch
+                val payload = shareHelper.resolveIntent(copyIntent) { lvl, msg -> log(lvl, msg) }
+                if (payload == null) {
+                    log("SHARE_WARN", "resolveIntent returned null (no items and no text)")
+                    return@launch
+                }
                 payload.put("prevTab", prevTab)
                 runOnUiThread {
-                    if (webViewLoaded["core"] == true && !coreLoadFailed) {
+                    if (corePluginsReady && webViewLoaded["core"] == true && !coreLoadFailed) {
                         showWebViewTab("core")
                         emitToJs("core", "system:share-received", payload)
                     } else {
@@ -1289,7 +1301,7 @@ class MainActivity : Activity(), NativeBridge.UiActions {
                     }
                 }
             } catch (t: Throwable) {
-                log("SHARE_ERR", t.message ?: "Share resolve failed")
+                log("SHARE_ERR", "${t.javaClass.simpleName}: ${t.message}")
             }
         }
     }
@@ -1406,6 +1418,7 @@ class MainActivity : Activity(), NativeBridge.UiActions {
             return
         }
         coreLoadFailed = false
+        corePluginsReady = false
         webViewLoaded["core"] = false
         showWebViewTab("core")
         val entry = cfg.entryFile.trimStart('/')

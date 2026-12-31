@@ -43,7 +43,7 @@ class ShareHelper(private val context: Context) {
         return act == Intent.ACTION_SEND || act == Intent.ACTION_SEND_MULTIPLE
     }
 
-    fun resolveIntent(intent: Intent): JSONObject? {
+    fun resolveIntent(intent: Intent, logger: ((String, String) -> Unit)? = null): JSONObject? {
         val action = intent.action ?: return null
         if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return null
 
@@ -52,14 +52,16 @@ class ShareHelper(private val context: Context) {
             getParcelableUri(intent, Intent.EXTRA_STREAM)?.let { uris.add(it) }
         } else {
             getParcelableUriList(intent, Intent.EXTRA_STREAM).forEach { uris.add(it) }
-        }
-        if (uris.isEmpty()) {
-            intent.clipData?.let { cd ->
-                for (i in 0 until cd.itemCount) {
-                    cd.getItemAt(i).uri?.let { uris.add(it) }
-                }
+            if (uris.isEmpty()) {
+                getParcelableUri(intent, Intent.EXTRA_STREAM)?.let { uris.add(it) }
             }
         }
+        intent.clipData?.let { cd ->
+            for (i in 0 until cd.itemCount) {
+                cd.getItemAt(i).uri?.let { uris.add(it) }
+            }
+        }
+        logger?.invoke("SHARE", "resolveIntent: action=$action, type=${intent.type}, uris=${uris.size}")
 
         val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
             ?: intent.clipData?.takeIf { uris.isEmpty() && it.itemCount > 0 }?.getItemAt(0)?.text?.toString()
@@ -70,8 +72,12 @@ class ShareHelper(private val context: Context) {
         val itemsArr = JSONArray()
         for (uri in uris) {
             try {
-                itemsArr.put(resolveSingleUri(uri))
-            } catch (_: Throwable) {}
+                val item = resolveSingleUri(uri)
+                logger?.invoke("SHARE", "Resolved [${item.optString("sourceType")}]: ${item.optString("path")}")
+                itemsArr.put(item)
+            } catch (t: Throwable) {
+                logger?.invoke("SHARE_URI_ERR", "URI=$uri -> ${t.javaClass.simpleName}: ${t.message}")
+            }
         }
 
         if (itemsArr.length() == 0 && sharedText.isBlank()) return null
