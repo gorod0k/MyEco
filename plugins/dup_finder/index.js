@@ -9,8 +9,7 @@ const DELETE_LOG_PATH = '/sdcard/MyEco/data/dup_deleted.log';
 const PRESETS = [
   { id: 'strict', label: 'Точные копии', hint: 'Сжатые / переименованные копии (почти 1-в-1)' },
   { id: 'balance', label: 'Похожие', hint: 'Разные форматы, ресайзы, лёгкие правки' },
-  { id: 'soft', label: 'Серии фото', hint: 'Снято подряд, небольшой сдвиг ракурса' },
-  { id: 'pano', label: 'Панорамы', hint: 'Склейки с разной шириной, яркостью и обрезкой (aspect ≥ 1.8)' }
+  { id: 'soft', label: 'Серии фото', hint: 'Снято подряд, небольшой сдвиг ракурса' }
 ];
 
 const DEFAULTS = {
@@ -607,16 +606,9 @@ export async function init(api) {
         infoBar.textContent = 'Сканирование было отменено.';
       } else {
         const gCount = (lastResult.groups || []).length;
-        const failCnt = lastResult.failedCount || 0;
-        infoBar.textContent = `Проверено фото: ${lastResult.scannedCount || 0} (кэш: ${lastResult.fromCache || 0}, новых: ${lastResult.newlyIndexed || 0}) · Групп дублей: ${gCount}` + (failCnt > 0 ? ` · Не прочитано: ${failCnt}` : '');
+        infoBar.textContent = `Проверено фото: ${lastResult.scannedCount || 0} (кэш: ${lastResult.fromCache || 0}, новых: ${lastResult.newlyIndexed || 0}) · Групп дублей: ${gCount}`;
       }
       page.appendChild(infoBar);
-      if ((lastResult.failedSamples || []).length > 0) {
-        const fd = document.createElement('details');
-        fd.style.cssText = 'font-size:11px;color:#fbbf24;padding:0 2px';
-        fd.innerHTML = `<summary style="cursor:pointer">Не прочитано файлов: ${lastResult.failedCount} (первые ${(lastResult.failedSamples || []).length})</summary><div class="logs-box" style="max-height:140px;margin-top:4px">${lastResult.failedSamples.map(esc).join('\n')}</div>`;
-        page.appendChild(fd);
-      }
 
       const groups = lastResult.groups || [];
       groups.forEach((group) => {
