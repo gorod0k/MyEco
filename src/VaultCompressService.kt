@@ -135,6 +135,8 @@ class VaultCompressService : Service() {
             workerJob = scope.launch {
                 try {
                     runLoop()
+                } catch (t: Throwable) {
+                    NotificationHelper.showBasic(context = this@VaultCompressService, id = NOTIFY_DONE_ID, channelId = NotificationHelper.PROGRESS_CHANNEL, title = scaledText("Ошибка фоновой обработки", 0.86f), text = scaledText(t.message ?: t.javaClass.simpleName, 0.86f), ongoing = false, autoCancel = true, onlyAlertOnce = false)
                 } finally {
                     photoActive = false
                     videoActive = false
@@ -262,6 +264,17 @@ class VaultCompressService : Service() {
         } == true
     }
 
+    private fun resolveArchivariusDbPath(manifest: JSONObject): String {
+        val fromM = manifest.optString("dbPath", "").trim()
+        if (fromM.isNotEmpty()) return fromM
+        val core = ConfigManager(this).load()
+        val fromP = try { val f = File(core.pluginsPath, "to_vault/settings.json"); if (f.exists()) JSONObject(f.readText(Charsets.UTF_8)).optString("dbPath", "").trim() else "" } catch (_: Throwable) { "" }
+        if (fromP.isNotEmpty()) return fromP
+        val fromC = try { core.toJson().optJSONObject("extra")?.optJSONObject("databases")?.optString("archivarius", "")?.trim().orEmpty() } catch (_: Throwable) { "" }
+        if (fromC.isNotEmpty()) return fromC
+        return "/sdcard/MyEco/data/archivarius.db"
+    }
+
     private suspend fun processPhotoJob(jobDir: File) {
         val manifestFile = File(jobDir, "manifest.json")
         val manifest = try {
@@ -271,7 +284,7 @@ class VaultCompressService : Service() {
             return
         }
 
-        val dbPath = manifest.optString("dbPath", "")
+        val dbPath = resolveArchivariusDbPath(manifest)
         val vaultDir = manifest.optString("vaultDir", "").trimEnd('/')
         val vaultTrashDir = manifest.optString("vaultTrashDir", "").trimEnd('/')
         val inPlace = manifest.optBoolean("inPlace", true)
@@ -614,7 +627,7 @@ class VaultCompressService : Service() {
             }
 
             val tasks = manifest.optJSONArray("tasks") ?: JSONArray()
-            val dbPath = manifest.optString("dbPath", ConfigManager(this).load().toJson().optJSONObject("extra")?.optJSONObject("databases")?.optString("archivarius", "") ?: "/sdcard/MyEco/data/archivarius.db")
+            val dbPath = resolveArchivariusDbPath(manifest)
             val vaultDir = manifest.optString("vaultDir", "/sdcard/ARHIVARIUS/DATA").trimEnd('/')
             val vaultTrashDir = manifest.optString("vaultTrashDir", "/sdcard/MyEco/vault_trash").trimEnd('/')
 
