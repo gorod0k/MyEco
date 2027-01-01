@@ -22,6 +22,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicReference
 
 class AvifHelper(private val context: Context) {
     companion object {
@@ -126,19 +127,20 @@ class AvifHelper(private val context: Context) {
                 intArrayOf(EncoderPreference.SOFTWARE_ENCODER_ONLY)
             }
 
-            for (encType in encCandidates) {
-                try {
-                    encodeWithPreference(destFile.absolutePath, bitmap, quality.coerceIn(1, 100), exifBytes, encType, true)
-                    if (destFile.exists() && destFile.length() > 0L) {
-                        encodedOk = true
-                        break
+            val gridCandidates = if (bitmap.width <= 1920 && bitmap.height <= 1920) booleanArrayOf(false, true) else booleanArrayOf(true)
+            outer@ for (useGrid in gridCandidates) {
+                for (encType in encCandidates) {
+                    try {
+                        encodeWithPreference(destFile.absolutePath, bitmap, quality.coerceIn(1, 100), exifBytes, encType, useGrid)
+                        if (destFile.exists() && destFile.length() > 0L) {
+                            encodedOk = true
+                            break@outer
+                        }
+                    } catch (t: Throwable) {
+                        lastErr = t
+                        if (encType == EncoderPreference.HARDWARE_ENCODER_PREFERRED) markHardwareFailed()
+                        try { if (destFile.exists()) destFile.delete() } catch (_: Throwable) {}
                     }
-                } catch (t: Throwable) {
-                    lastErr = t
-                    if (encType == EncoderPreference.HARDWARE_ENCODER_PREFERRED) {
-                        markHardwareFailed()
-                    }
-                    try { if (destFile.exists()) destFile.delete() } catch (_: Throwable) {}
                 }
             }
 
@@ -258,34 +260,33 @@ class AvifHelper(private val context: Context) {
             .setEncoderType(encoderType)
             .setBitrateMode(EncoderPreference.CONSTANT_QUALITY_MODE_PREFERRED)
             .build()
-
-        val thread = HandlerThread("MyEcoAvifThread", Process.THREAD_PRIORITY_FOREGROUND)
-        var asyncError: Throwable? = null
+        val asyncErr = AtomicReference<Throwable?>(null)
+        val thread = HandlerThread("MyEcoAvifThread", Process.THREAD_PRIORITY_BACKGROUND)
         thread.setUncaughtExceptionHandler { t, e ->
-            asyncError = e
-            Log.w("AvifHelper", "Async encoder error caught on ${t.name}: ${e.message}")
+            asyncErr.compareAndSet(null, e)
+            Log.w("AvifHelper", "Async encoder error on ${t.name}: ${e.message}")
         }
         thread.start()
-        val handler = Handler(thread.looper)
-
-        val writer = AvifWriter.Builder(destPath, bitmap.width, bitmap.height, AvifWriter.INPUT_MODE_BITMAP)
-            .setQuality(quality)
-            .setGridEnabled(gridEnabled)
-            .setEncoderPreference(pref)
-            .setHandler(handler)
-            .build()
+        var writer: AvifWriter? = null
         try {
+            val handler = Handler(thread.looper)
+            writer = AvifWriter.Builder(destPath, bitmap.width, bitmap.height, AvifWriter.INPUT_MODE_BITMAP)
+                .setQuality(quality)
+                .setGridEnabled(gridEnabled)
+                .setEncoderPreference(pref)
+                .setHandler(handler)
+                .build()
             writer.start()
             writer.addBitmap(bitmap)
             if (exifBytes != null && exifBytes.isNotEmpty()) {
                 writer.addExifData(0, exifBytes, 0, exifBytes.size)
             }
             writer.stop(30_000)
-            if (asyncError != null) {
-                throw asyncError!!
-            }
+            asyncErr.get()?.let { throw it }
+        } catch (t: Throwable) {
+            throw asyncErr.get() ?: t
         } finally {
-            try { writer.close() } catch (_: Throwable) {}
+            try { writer?.close() } catch (_: Throwable) {}
             thread.quitSafely()
             try { thread.join(2000) } catch (_: Throwable) {}
         }
@@ -461,10 +462,7 @@ class AvifHelper(private val context: Context) {
             } else {
                 booleanArrayOf(true)
             }
-            val encoderCandidates = intArrayOf(
-                EncoderPreference.HARDWARE_ENCODER_PREFERRED,
-                EncoderPreference.SOFTWARE_ENCODER_ONLY
-            )
+            val encoderCandidates = if (getBestEncoderType() == EncoderPreference.HARDWARE_ENCODER_PREFERRED) intArrayOf(EncoderPreference.HARDWARE_ENCODER_PREFERRED, EncoderPreference.SOFTWARE_ENCODER_ONLY) else intArrayOf(EncoderPreference.SOFTWARE_ENCODER_ONLY)
             outerEdit@ for (useGrid in gridCandidates) {
                 for (encType in encoderCandidates) {
                     try {
@@ -475,6 +473,7 @@ class AvifHelper(private val context: Context) {
                         }
                     } catch (t: Throwable) {
                         lastErr = t
+                        if (encType == EncoderPreference.HARDWARE_ENCODER_PREFERRED) markHardwareFailed()
                         try { if (tmpOut.exists()) tmpOut.delete() } catch (_: Throwable) {}
                     }
                 }

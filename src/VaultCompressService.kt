@@ -298,6 +298,7 @@ class VaultCompressService : Service() {
         val movedNames = JSONArray()
         val notes = JSONArray()
         val touchedDirs = HashSet<String>()
+        val scanListAccum = ArrayList<String>()
         var wasCanceled = false
 
         updateProgressNotification(
@@ -474,12 +475,8 @@ class VaultCompressService : Service() {
                 moved++
                 movedNames.put(finalName)
             }
-
-            if ((i + 1) % 10 == 0) {
-                System.gc()
-            }
             if (!cancelRequested && i + 1 < total) {
-                Thread.sleep(100)
+                delay(200)
             }
         }
 
@@ -498,7 +495,6 @@ class VaultCompressService : Service() {
         if (scanListAccum.isNotEmpty()) {
             scanMedia(scanListAccum)
         }
-        System.gc()
         val titleText = if (inPlace) "Сжато в AVIF ($avifCount)" else "Перенос $moved ${pluralFiles(moved)}"
         val summary = JSONObject()
             .put("titleText", titleText)
@@ -794,8 +790,7 @@ class VaultCompressService : Service() {
                             if (renamedName.isNotBlank()) notes.put("Переименован при конфликте: $renamedName")
                         }
 
-                        scanListAccum.add(finalPath)
-                scanListAccum.add(srcPath)
+                        scanMedia(listOf(finalPath, srcPath))
                         File(srcPath).parentFile?.absolutePath?.let { touchedDirs.add(it) }
                         touchedDirs.add(targetDir)
                         processedCount++
