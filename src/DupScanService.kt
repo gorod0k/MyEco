@@ -12,6 +12,7 @@ import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.ImageDecoder
 import android.graphics.Matrix
+import android.util.Base64
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
@@ -279,6 +280,9 @@ class DupScanService : Service() {
         val totalToHash = toHash.size
         val hashedCounter = AtomicInteger(0)
         val cachedHits = indexed.size
+        val failedCounter = AtomicInteger(0)
+        val failedSamples = ArrayList<String>()
+        val failLock = Any()
 
         if (totalToHash > 0) {
             val pool = Executors.newFixedThreadPool(WORKER_THREADS).asCoroutineDispatcher()
@@ -325,6 +329,9 @@ class DupScanService : Service() {
                                     }
                                 }
                                 flushList?.let { upsertBatch(it) }
+                            } else {
+                                failedCounter.incrementAndGet()
+                                synchronized(failLock) { if (failedSamples.size < 30) failedSamples.add(c.path) }
                             }
                         }
                     }
@@ -361,8 +368,27 @@ class DupScanService : Service() {
         emitState("Сравнение ${indexed.size} фото...", indexed.size, indexed.size)
 
         val ignoredMap = loadIgnoredPairsMap()
-        val groups = clusterImages(indexed, preset, ignoredMap)
+        val groups = if (preset == "pano") {
+            val panoItems = indexed.filter { isPanoramaItem(it) }
+            val panoMap = loadPanoSigsMap()
+            val needPano = panoItems.filter { val ps = panoMap[it.path]; ps == null || ps.size != it.size || ps.mtime != it.mtime }
+            if (needPano.isNotEmpty()) {
+                val pb = ArrayList<PanoSig>(32)
+                for ((pi, pit) in needPano.withIndex()) {
+                    if (cancelRequested) break
+                    if (pi == 0 || pi % 4 == 0 || pi + 1 == needPano.size) { updateProgressNotification("Анализ панорам: ${pi + 1}/${needPano.size}", pit.dir, pi + 1, needPano.size, false); emitState(pit.dir, pi + 1, needPano.size) }
+                    val ps = computePanoSig(pit)
+                    if (ps != null) { panoMap[pit.path] = ps; pb.add(ps); if (pb.size >= 32) { upsertPanoSigsBatch(pb.toList()); pb.clear() } }
+                    else { failedCounter.incrementAndGet(); synchronized(failLock) { if (failedSamples.size < 30) failedSamples.add("${pit.path} (pano)") } }
+                }
+                if (pb.isNotEmpty()) upsertPanoSigsBatch(pb)
+            }
+            clusterPanoramas(panoItems, panoMap, ignoredMap)
+        } else clusterImages(indexed, preset, ignoredMap)
 
+        val failedCount = failedCounter.get()
+        val failedArr = JSONArray()
+        synchronized(failLock) { failedSamples.forEach { failedArr.put(it) } }
         val resultJson = JSONObject()
             .put("ok", true)
             .put("canceled", false)
@@ -371,15 +397,18 @@ class DupScanService : Service() {
             .put("newlyIndexed", hashedCount)
             .put("fromCache", cachedHits)
             .put("groupCount", groups.length())
+            .put("failedCount", failedCount)
+            .put("failedSamples", failedArr)
             .put("finishedAt", System.currentTimeMillis())
             .put("groups", groups)
 
         writeResult(resultJson)
 
+        val failSuffix = if (failedCount > 0) " · не прочитано: $failedCount" else ""
         val doneText = if (groups.length() > 0) {
-            "Проверено ${indexed.size} фото · найдено групп: ${groups.length()}"
+            "Проверено ${indexed.size} фото · найдено групп: ${groups.length()}$failSuffix"
         } else {
-            "Проверено ${indexed.size} фото · дублей не найдено"
+            "Проверено ${indexed.size} фото · дублей не найдено$failSuffix"
         }
         NotificationHelper.showBasic(
             context = this,
@@ -471,6 +500,11 @@ class DupScanService : Service() {
         )
         dbManager.execute(
             "dup_cache",
+            "CREATE TABLE IF NOT EXISTS pano_sigs (path TEXT PRIMARY KEY, size INTEGER NOT NULL, mtime INTEGER NOT NULL, strip_w INTEGER NOT NULL, strip_h INTEGER NOT NULL, luma_strip TEXT NOT NULL, color_hist TEXT NOT NULL, is_vertical INTEGER NOT NULL DEFAULT 0);",
+            null
+        )
+        dbManager.execute(
+            "dup_cache",
             """
             CREATE TABLE IF NOT EXISTS ignored_pairs (
                 path_a TEXT NOT NULL,
@@ -483,6 +517,157 @@ class DupScanService : Service() {
             """.trimIndent(),
             null
         )
+    }
+
+    private data class PanoSig(
+        val path: String, val size: Long, val mtime: Long,
+        val stripW: Int, val stripH: Int, val luma: ByteArray,
+        val hist: IntArray, val isVertical: Boolean
+    )
+
+    private suspend fun loadPanoSigsMap(): HashMap<String, PanoSig> {
+        val map = HashMap<String, PanoSig>()
+        val rows = dbManager.query("dup_cache", "SELECT path, size, mtime, strip_w, strip_h, luma_strip, color_hist, is_vertical FROM pano_sigs", null)
+        for (i in 0 until rows.length()) {
+            val r = rows.getJSONObject(i)
+            val luma = try { Base64.decode(r.getString("luma_strip"), Base64.NO_WRAP) } catch (_: Throwable) { continue }
+            val hParts = r.optString("color_hist", "").split(',')
+            if (hParts.size != 16) continue
+            val hist = IntArray(16) { hParts[it].toIntOrNull() ?: 0 }
+            val sw = r.getInt("strip_w")
+            val sh = r.getInt("strip_h")
+            if (luma.size != sw * sh) continue
+            val path = r.getString("path")
+            map[path] = PanoSig(path, r.getLong("size"), r.getLong("mtime"), sw, sh, luma, hist, r.optInt("is_vertical", 0) != 0)
+        }
+        return map
+    }
+
+    private suspend fun upsertPanoSigsBatch(batch: List<PanoSig>) {
+        val stmts = JSONArray()
+        val sql = "INSERT INTO pano_sigs (path, size, mtime, strip_w, strip_h, luma_strip, color_hist, is_vertical) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(path) DO UPDATE SET size=excluded.size, mtime=excluded.mtime, strip_w=excluded.strip_w, strip_h=excluded.strip_h, luma_strip=excluded.luma_strip, color_hist=excluded.color_hist, is_vertical=excluded.is_vertical;"
+        for (p in batch) {
+            val b64 = Base64.encodeToString(p.luma, Base64.NO_WRAP)
+            stmts.put(JSONObject().put("sql", sql).put("params", JSONArray().put(p.path).put(p.size).put(p.mtime).put(p.stripW).put(p.stripH).put(b64).put(p.hist.joinToString(",")).put(if (p.isVertical) 1 else 0)))
+        }
+        dbManager.transaction("dup_cache", stmts)
+    }
+
+    private fun isPanoramaItem(it: IndexedImage): Boolean {
+        if (it.width <= 0 || it.height <= 0) return false
+        val a = max(it.width, it.height).toDouble() / min(it.width, it.height).toDouble()
+        return a >= 1.8
+    }
+
+    private fun computePanoSig(it: IndexedImage): PanoSig? {
+        var bmp: Bitmap? = null
+        return try {
+            val isVert = it.height > it.width
+            val aspect = max(it.width, it.height).toDouble() / min(it.width, it.height).coerceAtLeast(1).toDouble()
+            val stripH = 24
+            val stripW = round(stripH * aspect).toInt().coerceIn(44, 192)
+            val reqW = if (isVert) stripH else stripW
+            val reqH = if (isVert) stripW else stripH
+            val file = File(it.path)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                bmp = try {
+                    ImageDecoder.decodeBitmap(ImageDecoder.createSource(file)) { dec, _, _ ->
+                        dec.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                        dec.setTargetSize(reqW, reqH)
+                    }
+                } catch (_: Throwable) { null }
+            }
+            if (bmp == null) {
+                val b = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(it.path, b)
+                if (b.outWidth <= 0 || b.outHeight <= 0) return null
+                var sm = 1
+                while (max(b.outWidth, b.outHeight) / (sm * 2) >= max(reqW, reqH) * 2) sm *= 2
+                val raw = BitmapFactory.decodeFile(it.path, BitmapFactory.Options().apply { inSampleSize = sm; inPreferredConfig = Bitmap.Config.ARGB_8888 }) ?: return null
+                val sc = Bitmap.createScaledBitmap(raw, reqW, reqH, true)
+                if (sc !== raw) raw.recycle()
+                val ori = try { ExifInterface(it.path).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL) } catch (_: Throwable) { ExifInterface.ORIENTATION_NORMAL }
+                bmp = applyExifOrientation(sc, ori)
+            }
+            val cur = bmp ?: return null
+            if (cur.config != Bitmap.Config.ARGB_8888) { val cp = cur.copy(Bitmap.Config.ARGB_8888, false); cur.recycle(); bmp = cp }
+            var hBmp = bmp ?: return null
+            if (hBmp.height > hBmp.width) { val m = Matrix().apply { setRotate(90f) }; val rot = Bitmap.createBitmap(hBmp, 0, 0, hBmp.width, hBmp.height, m, true); if (rot !== hBmp) hBmp.recycle(); hBmp = rot; bmp = rot }
+            if (hBmp.width != stripW || hBmp.height != stripH) { val rs = Bitmap.createScaledBitmap(hBmp, stripW, stripH, true); if (rs !== hBmp) hBmp.recycle(); hBmp = rs; bmp = rs }
+            val px = IntArray(stripW * stripH)
+            hBmp.getPixels(px, 0, stripW, 0, 0, stripW, stripH)
+            val luma = ByteArray(px.size)
+            val hueD = DoubleArray(12); val satD = DoubleArray(4); val hsv = FloatArray(3)
+            for (k in px.indices) {
+                val c = px[k]
+                luma[k] = round(0.299 * Color.red(c) + 0.587 * Color.green(c) + 0.114 * Color.blue(c)).toInt().coerceIn(0, 255).toByte()
+                Color.colorToHSV(c, hsv)
+                satD[(hsv[1] * 4f).toInt().coerceIn(0, 3)] += 1.0
+                if (hsv[1] >= 0.12f) hueD[((hsv[0] / 30f).toInt()) % 12] += hsv[1].toDouble()
+            }
+            val hueSum = hueD.sum(); val satSum = satD.sum()
+            val hist = IntArray(16)
+            for (k in 0 until 12) hist[k] = if (hueSum > 0.0) round((hueD[k] / hueSum) * 1000.0).toInt() else 0
+            for (k in 0 until 4) hist[12 + k] = if (satSum > 0.0) round((satD[k] / satSum) * 1000.0).toInt() else 0
+            PanoSig(it.path, it.size, it.mtime, stripW, stripH, luma, hist, isVert)
+        } catch (_: Throwable) { null } finally { try { bmp?.recycle() } catch (_: Throwable) {} }
+    }
+
+    private fun histSim(a: IntArray, b: IntArray): Double {
+        var hI = 0; var sI = 0; var hS = 0; var sS = 0
+        for (k in 0 until 12) { hI += min(a[k], b[k]); hS += a[k] }
+        for (k in 12 until 16) { sI += min(a[k], b[k]); sS += a[k] }
+        val satSim = sI / 1000.0
+        return if (hS < 100) satSim else (hI / 1000.0) * 0.65 + satSim * 0.35
+    }
+
+    private fun slidingZncc(a: PanoSig, b: PanoSig): Double {
+        val small = if (a.stripW <= b.stripW) a else b
+        val large = if (a.stripW <= b.stripW) b else a
+        val h = 24; val th = 20; val twBase = max(24, (small.stripW * 0.70).toInt())
+        if (twBase > large.stripW) return 0.0
+        val tx0 = (small.stripW - twBase) / 2
+        val scales = doubleArrayOf(1.0, 0.88, 1.12)
+        var best = -1.0
+        for (sc in scales) {
+            val tw = round(twBase * sc).toInt().coerceIn(22, min(large.stripW, 180))
+            val n = tw * th
+            val tpl = DoubleArray(n)
+            var sumT = 0.0; var sumTT = 0.0
+            for (y in 0 until th) {
+                val sy = y + 2
+                for (x in 0 until tw) {
+                    val sx = (tx0 + (x / sc).toInt()).coerceIn(0, small.stripW - 1)
+                    val v = (small.luma[sy * small.stripW + sx].toInt() and 0xFF).toDouble()
+                    tpl[y * tw + x] = v; sumT += v; sumTT += v * v
+                }
+            }
+            val meanT = sumT / n; val varT = (sumTT / n) - meanT * meanT
+            if (varT < 12.0) continue
+            val stdT = kotlin.math.sqrt(varT)
+            val maxOx = large.stripW - tw
+            for (dy in -1..1) {
+                var ox = 0
+                while (ox <= maxOx) {
+                    var sumL = 0.0; var sumLL = 0.0; var sumLT = 0.0
+                    for (y in 0 until th) {
+                        val lyOff = (y + 2 + dy) * large.stripW + ox
+                        val tyOff = y * tw
+                        for (x in 0 until tw) {
+                            val lv = (large.luma[lyOff + x].toInt() and 0xFF).toDouble()
+                            sumL += lv; sumLL += lv * lv; sumLT += lv * tpl[tyOff + x]
+                        }
+                    }
+                    val meanL = sumL / n; val varL = (sumLL / n) - meanL * meanL
+                    if (varL >= 12.0) {
+                        val r = ((sumLT / n) - meanT * meanL) / (stdT * kotlin.math.sqrt(varL))
+                        if (r > best) best = r
+                    }
+                    ox += 2
+                }
+            }
+        }
+        return best
     }
 
     private suspend fun loadIgnoredPairsMap(): HashMap<String, Pair<String, String>> {
@@ -1016,6 +1201,44 @@ class DupScanService : Service() {
                     .put("similarity", gw.similarity)
                     .put("items", itemsArr)
             )
+        }
+        return out
+    }
+
+    private fun clusterPanoramas(items: List<IndexedImage>, panoMap: Map<String, PanoSig>, ignoredMap: Map<String, Pair<String, String>>): JSONArray {
+        val n = items.size; if (n < 2) return JSONArray()
+        val parent = IntArray(n) { it }; val bestSim = DoubleArray(n) { 0.0 }
+        fun find(x: Int): Int { var c = x; while (parent[c] != c) { parent[c] = parent[parent[c]]; c = parent[c] }; return c }
+        fun union(a: Int, b: Int, sim: Double) { val ra = find(a); val rb = find(b); if (ra != rb) { val m = max(max(bestSim[ra], bestSim[rb]), sim); if (ra < rb) { parent[rb] = ra; bestSim[ra] = m } else { parent[ra] = rb; bestSim[rb] = m } } else { bestSim[ra] = max(bestSim[ra], sim) } }
+        for (i in 0 until n) {
+            if (cancelRequested) break
+            val ii = items[i]; val si = panoMap[ii.path]
+            for (j in i + 1 until n) {
+                val ij = items[j]
+                val first = if (ii.path <= ij.path) ii else ij; val second = if (ii.path <= ij.path) ij else ii
+                val ign = ignoredMap["${first.path}\n${second.path}"]
+                if (ign != null && (ign.first.isEmpty() || ign.first == "${first.size}_${first.mtime}") && (ign.second.isEmpty() || ign.second == "${second.size}_${second.mtime}")) continue
+                val dDist = java.lang.Long.bitCount(ii.dhash xor ij.dhash)
+                val pDist = java.lang.Long.bitCount(ii.phash xor ij.phash)
+                val ai = ii.width.toDouble() / ii.height.coerceAtLeast(1); val aj = ij.width.toDouble() / ij.height.coerceAtLeast(1)
+                val ratio = if (ai >= aj) ai / aj else aj / ai
+                var cSum = 0; for (k in 0 until 27) cSum += abs(ii.colorSig[k] - ij.colorSig[k])
+                if (dDist <= 7 && pDist <= 8 && ratio <= 1.35 && cSum / 27 <= 30) { union(i, j, 1.0 - (dDist + pDist) / 128.0); continue }
+                val sj = panoMap[ij.path] ?: continue; if (si == null || si.isVertical != sj.isVertical) continue
+                if (histSim(si.hist, sj.hist) < 0.68) continue
+                val zncc = slidingZncc(si, sj)
+                if (zncc >= 0.78) union(i, j, zncc)
+            }
+        }
+        val cl = HashMap<Int, ArrayList<Int>>()
+        for (i in 0 until n) cl.getOrPut(find(i)) { ArrayList() }.add(i)
+        val outList = ArrayList<Triple<List<Int>, Int, Long>>()
+        for ((r, idxs) in cl) { if (idxs.size < 2) continue; val sim = round(bestSim[r].coerceIn(0.5, 1.0) * 100.0).toInt(); val srt = idxs.sortedWith(compareByDescending<Int> { items[it].width.toLong() * items[it].height.toLong() }.thenByDescending { items[it].size }.thenBy { items[it].name }); outList.add(Triple(srt, sim, srt.sumOf { items[it].size })) }
+        outList.sortWith(compareByDescending<Triple<List<Int>, Int, Long>> { it.second }.thenByDescending { it.third })
+        val out = JSONArray()
+        for ((gi, g) in outList.withIndex()) {
+            val arr = JSONArray(); for (idx in g.first) { val x = items[idx]; arr.put(JSONObject().put("path", x.path).put("name", x.name).put("dir", x.dir).put("size", x.size).put("mtime", x.mtime).put("width", x.width).put("height", x.height).put("ext", x.ext).put("dateTaken", x.dateTaken)) }
+            out.put(JSONObject().put("id", gi + 1).put("similarity", g.second).put("items", arr))
         }
         return out
     }
