@@ -362,9 +362,9 @@ class VaultCompressService : Service() {
                         fullPath = unique.destPath
                     )
 
-                    val scanList = mutableListOf(unique.destPath, srcPath)
-                    if (trashPathUsed.isNotBlank()) scanList.add(trashPathUsed)
-                    scanMedia(scanList)
+                    scanListAccum.add(unique.destPath)
+                    scanListAccum.add(srcPath)
+                    if (trashPathUsed.isNotBlank()) scanListAccum.add(trashPathUsed)
 
                     touchedDirs.add(itemDir)
                     moved++
@@ -467,15 +467,19 @@ class VaultCompressService : Service() {
                     srcFile.delete()
                 }
 
-                scanMedia(listOf(finalPath, srcPath))
+                scanListAccum.add(finalPath)
+                scanListAccum.add(srcPath)
                 srcFile.parentFile?.absolutePath?.let { touchedDirs.add(it) }
                 touchedDirs.add(targetDir)
                 moved++
                 movedNames.put(finalName)
             }
 
+            if ((i + 1) % 10 == 0) {
+                System.gc()
+            }
             if (!cancelRequested && i + 1 < total) {
-                delay(200)
+                Thread.sleep(100)
             }
         }
 
@@ -491,6 +495,10 @@ class VaultCompressService : Service() {
             }
         }
 
+        if (scanListAccum.isNotEmpty()) {
+            scanMedia(scanListAccum)
+        }
+        System.gc()
         val titleText = if (inPlace) "Сжато в AVIF ($avifCount)" else "Перенос $moved ${pluralFiles(moved)}"
         val summary = JSONObject()
             .put("titleText", titleText)
@@ -786,7 +794,8 @@ class VaultCompressService : Service() {
                             if (renamedName.isNotBlank()) notes.put("Переименован при конфликте: $renamedName")
                         }
 
-                        scanMedia(listOf(finalPath, srcPath))
+                        scanListAccum.add(finalPath)
+                scanListAccum.add(srcPath)
                         File(srcPath).parentFile?.absolutePath?.let { touchedDirs.add(it) }
                         touchedDirs.add(targetDir)
                         processedCount++

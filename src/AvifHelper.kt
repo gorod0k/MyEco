@@ -5,6 +5,10 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.ColorSpace
 import android.graphics.ImageDecoder
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.Process
+import android.util.Log
 import android.os.Build
 import androidx.exifinterface.media.ExifInterface
 import androidx.heifwriter.AvifWriter
@@ -254,10 +258,21 @@ class AvifHelper(private val context: Context) {
             .setEncoderType(encoderType)
             .setBitrateMode(EncoderPreference.CONSTANT_QUALITY_MODE_PREFERRED)
             .build()
+
+        val thread = HandlerThread("MyEcoAvifThread", Process.THREAD_PRIORITY_FOREGROUND)
+        var asyncError: Throwable? = null
+        thread.setUncaughtExceptionHandler { t, e ->
+            asyncError = e
+            Log.w("AvifHelper", "Async encoder error caught on ${t.name}: ${e.message}")
+        }
+        thread.start()
+        val handler = Handler(thread.looper)
+
         val writer = AvifWriter.Builder(destPath, bitmap.width, bitmap.height, AvifWriter.INPUT_MODE_BITMAP)
             .setQuality(quality)
             .setGridEnabled(gridEnabled)
             .setEncoderPreference(pref)
+            .setHandler(handler)
             .build()
         try {
             writer.start()
@@ -266,8 +281,13 @@ class AvifHelper(private val context: Context) {
                 writer.addExifData(0, exifBytes, 0, exifBytes.size)
             }
             writer.stop(30_000)
+            if (asyncError != null) {
+                throw asyncError!!
+            }
         } finally {
             try { writer.close() } catch (_: Throwable) {}
+            thread.quitSafely()
+            try { thread.join(2000) } catch (_: Throwable) {}
         }
     }
 
