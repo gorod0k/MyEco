@@ -54,7 +54,7 @@ export async function init(api){
     await api.native.call('db.execute',{alias:'archivarius',sql:`INSERT INTO archivarius (${cNames.join(',')}) VALUES (${cNames.map(()=>'?').join(',')})`,params:vals});
   }
   async function findMatches(){
-    if(busy)return; busy=true; matches=[]; unindexed=[]; missingRem=[]; statusMsg='Поиск в dup_cache.db...'; render();
+    if(busy)return; busy=true; matches=[]; unindexed=[]; missingRem=[]; statusMsg='Чтение Remini_...'; render();
     try{
       const rDir=cfg.reminiDir.trim().replace(/\/+$/,'');
       if(!rDir) throw new Error('Укажите папку Remini_');
@@ -62,30 +62,50 @@ export async function init(api){
       const rFiles=(ld.items||[]).filter(f=>!f.isDir&&!f.name.startsWith('.')&&IMG_EXTS.has(splitName(f.name).ext));
       if(rFiles.length===0){statusMsg='В папке Remini_ нет изображений';return;}
       await api.native.call('db.open',{alias:DUP_ALIAS,path:DUP_DB});
-      const qr=await api.native.call('db.query',{alias:DUP_ALIAS,sql:"SELECT path,name,dir,size,mtime,width,height,ext,color_sig,printf('%016x',dhash) AS dh,printf('%016x',phash) AS ph FROM media_hashes WHERE deleted_at = ''"});
-      const all=(qr.rows||[]).map(r=>({...r,d:pHex64(r.dh),p:pHex64(r.ph),c:pCol(r.color_sig),asp:(Number(r.width)||1)/Math.max(1,Number(r.height)||1)})).filter(r=>r.c&&r.width>0&&r.height>0);
-      const byPath=new Map(all.map(r=>[r.path,r]));
+      const remIndexed=[];
+      for(const rf of rFiles){
+        const q=await api.native.call('db.query',{alias:DUP_ALIAS,sql:"SELECT width,height,color_sig,printf('%016x',dhash) AS dh,printf('%016x',phash) AS ph FROM media_hashes WHERE path=? LIMIT 1",params:[rf.path]});
+        const r=q.rows?.[0];
+        if(!r){unindexed.push(rf.name);continue;}
+        const c=pCol(r.color_sig), w=Number(r.width)||0, h=Number(r.height)||0;
+        if(!c||w<=0||h<=0){unindexed.push(rf.name);continue;}
+        remIndexed.push({rem:rf,meta:{d:pHex64(r.dh),p:pHex64(r.ph),c,asp:w/h}});
+      }
+      if(remIndexed.length===0){statusMsg=`Нет в dup_cache: ${unindexed.length} из ${rFiles.length} (сначала просканируйте Remini_ в Поиске дублей)`;return;}
       const rPref=rDir+'/';
       const maxD=Number(cfg.maxD)||7, maxP=Number(cfg.maxP)||8, maxC=Number(cfg.maxColor)||30, maxA=Number(cfg.maxAspect)||1.25;
-      for(const rf of rFiles){
-        const ri=byPath.get(rf.path);
-        if(!ri){unindexed.push(rf.name);continue;}
-        const hits=[];
-        for(const d of all){
-          if(d.dir===rDir||d.path.startsWith(rPref))continue;
-          const dd=ham64(ri.d,d.d); if(dd>maxD)continue;
-          const pd=ham64(ri.p,d.p); if(pd>maxP)continue;
-          const ar=ri.asp>=d.asp?ri.asp/d.asp:d.asp/ri.asp; if(ar>maxA)continue;
-          const cd=colDiff(ri.c,d.c); if(cd>maxC)continue;
-          hits.push({dup:d,dd,pd,cd:Math.round(cd)});
+      const hitsByIdx=remIndexed.map(()=>[]);
+      let lastId=0, scanned=0;
+      while(true){
+        const br=await api.native.call('db.query',{alias:DUP_ALIAS,sql:"SELECT rowid,path,name,dir,size,mtime,width,height,color_sig,printf('%016x',dhash) AS dh,printf('%016x',phash) AS ph FROM media_hashes WHERE rowid>? AND deleted_at='' AND width>0 AND height>0 AND dir!=? ORDER BY rowid ASC LIMIT 500",params:[lastId,rDir]});
+        const rows=br.rows||[]; if(!rows.length)break;
+        lastId=Number(rows[rows.length-1].rowid)||(lastId+rows.length); scanned+=rows.length;
+        for(const r of rows){
+          if(r.path.startsWith(rPref))continue;
+          const c=pCol(r.color_sig); if(!c)continue;
+          const dAsp=Number(r.width)/Math.max(1,Number(r.height));
+          const d=pHex64(r.dh), p=pHex64(r.ph);
+          for(let k=0;k<remIndexed.length;k++){
+            const ri=remIndexed[k].meta;
+            const ar=ri.asp>=dAsp?ri.asp/dAsp:dAsp/ri.asp; if(ar>maxA)continue;
+            const dd=ham64(ri.d,d); if(dd>maxD)continue;
+            const pd=ham64(ri.p,p); if(pd>maxP)continue;
+            const cd=colDiff(ri.c,c); if(cd>maxC)continue;
+            hitsByIdx[k].push({dup:r,dd,pd,cd:Math.round(cd)});
+          }
         }
+        if(scanned%2500===0||rows.length<500){statusMsg=`Поиск в БД: ${scanned} записей · файлов Remini_: ${remIndexed.length}`;render();}
+        if(rows.length<500)break;
+      }
+      for(let k=0;k<remIndexed.length;k++){
+        const item=remIndexed[k], hits=hitsByIdx[k];
         hits.sort((a,b)=>(a.dd+a.pd)-(b.dd+b.pd)||(a.cd-b.cd));
         const live=[];
         for(const h of hits){const st=await api.native.call('fs.stat',{path:h.dup.path});if(st.exists&&!st.isDir)live.push(h);}
-        if(live.length>0) matches.push({rem:rf,remMeta:ri,hits:live,pickIdx:0,checked:true});
-        else missingRem.push(rf.name);
+        if(live.length)matches.push({rem:item.rem,remMeta:item.meta,hits:live,pickIdx:0,checked:true});
+        else missingRem.push(item.rem.name);
       }
-      statusMsg=`Файлов: ${rFiles.length} | Найдено дублей: ${matches.length} | Без пары: ${missingRem.length} | Не в кэше: ${unindexed.length}`;
+      statusMsg=`Файлов: ${rFiles.length} | Найдено: ${matches.length} | Без пары: ${missingRem.length} | Не в кэше: ${unindexed.length} (проверено БД: ${scanned})`;
     }catch(e){statusMsg='Ошибка: '+e.message;}finally{busy=false;render();}
   }
   async function executeMoves(){
