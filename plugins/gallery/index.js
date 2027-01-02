@@ -98,6 +98,7 @@ export async function init(api) {
     }
   });
 
+  window.__myEcoApi = api;
   api.browser = browser;
 
   api.settings.registerSection({

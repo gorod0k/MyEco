@@ -68,8 +68,12 @@ export class BrowserView {
     this._lastRenderedPath = null;
     this.navState = new Map();
     this._filterActive = false;
+    this.listFilterState = null;
+    this.closeListFilterModal = null;
 
     this.events.on('system:back', (ctx) => {
+      if (!ctx.handled && this.closeListFilterModal) { this.closeListFilterModal(); ctx.handled = true; return; }
+      if (!ctx.handled && this.listFilterState) { this.clearListFilter(); ctx.handled = true; return; }
       if (!ctx.handled && this.closeInfoModal) {
         this.closeInfoModal();
         ctx.handled = true;
@@ -194,6 +198,8 @@ export class BrowserView {
   async loadDir(dirPath, opts = {}) {
     const st = this.store.get();
     const isSameDir = !opts.reset && !opts.restoreScroll && st.currentPath === dirPath && st.rawItems.length > 0;
+    if (this.listFilterState && isSameDir) { await this.executeListFilter(this.listFilterState.params); return; }
+    if (!isSameDir) this.listFilterState = null;
     const savedNav = opts.restoreScroll ? this.navState.get(dirPath) : null;
     const savedPage = isSameDir ? st.page : (savedNav?.page || 1);
     const savedScrollY = isSameDir ? window.scrollY : (savedNav?.scrollY || 0);
@@ -690,6 +696,7 @@ export class BrowserView {
 
     const body = document.createElement('main');
     body.className = 'browser-body';
+    if (this.listFilterState) { this.renderListFilterBody(body, st); this.rootEl.appendChild(body); return; }
 
     const favs = this.getFavoriteDirs();
     if (favs.length > 0) {
@@ -879,7 +886,8 @@ export class BrowserView {
     viewBtn.innerHTML = viewModeSvg(st.viewMode, st.gridCols);
     viewBtn.onclick = () => this.cycleViewMode();
 
-    rightControls.append(rightSlot, viewBtn);
+    const lfBtn = document.createElement('button'); lfBtn.className = 'btn sm icon-btn' + (this.listFilterState ? ' active' : ''); lfBtn.title = 'Фильтр по списку'; lfBtn.innerHTML = this.filterBtnSvg(); lfBtn.onclick = () => this.openListFilterModal();
+    rightControls.append(lfBtn, rightSlot, viewBtn);
     ctrl.append(sortGroup, rightControls);
     header.appendChild(ctrl);
 
@@ -1293,6 +1301,175 @@ export class BrowserView {
     row2.append(slotRow2, countEl);
     bar.append(row1, row2);
     this.bulkContainer.appendChild(bar);
+  }
+
+  filterBtnSvg() {
+    return `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:block"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></svg>`;
+  }
+  lfStripExt(n) { const s = String(n || '').trim(); const i = s.lastIndexOf('.'); return i > 0 ? s.slice(0, i) : s; }
+  lfParseQueries(raw) {
+    const t = String(raw || '').replace(/\r\n|\r/g, '\n').trim();
+    if (!t) return [];
+    const parts = t.includes('\n') ? t.split('\n') : t.split(/\s+/);
+    const seen = new Set(), out = [];
+    for (const p of parts) { const clean = p.trim(); if (!clean) continue; const stem = this.lfStripExt(clean).toLowerCase(); if (!stem || seen.has(stem)) continue; seen.add(stem); out.push({ raw: clean, stem }); }
+    return out;
+  }
+  clearListFilter() {
+    const st = this.store.get();
+    this.listFilterState = null;
+    if (st.currentPath) this.loadDir(st.currentPath, { restoreScroll: true });
+    else this.openRootList({ restoreScroll: true });
+  }
+  openListFilterModal() {
+    this.closeListFilterModal?.();
+    const bd = document.createElement('div'); bd.className = 'modal-backdrop';
+    const card = document.createElement('div'); card.className = 'modal-card';
+    card.innerHTML = `<div class="modal-header"><span>Фильтр по списку файлов</span><button class="btn sm" id="lf-x">✕</button></div><div class="modal-body"><label style="display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer"><input type="checkbox" id="lf-all"><span>Во всех папках</span></label><div class="field-label">Маска папки (целая фраза)</div><input class="input lf-input-disabled" id="lf-mask" placeholder="например: отпуск 2024" disabled><div class="field-label">Список имён (строки или пробелы, без учёта расширений)</div><textarea class="input" id="lf-list" rows="7" placeholder="IMG_1234.jpg\nIMG_5678"></textarea><div class="controls-group" style="justify-content:flex-end;gap:8px;margin-top:4px"><button class="btn" id="lf-cancel">Отмена</button><button class="btn primary" id="lf-go">Найти</button></div></div>`;
+    bd.appendChild(card); document.body.appendChild(bd);
+    const close = () => { bd.remove(); this.closeListFilterModal = null; };
+    this.closeListFilterModal = close;
+    const allCb = card.querySelector('#lf-all'), maskIn = card.querySelector('#lf-mask'), listTa = card.querySelector('#lf-list');
+    allCb.onchange = () => { maskIn.disabled = !allCb.checked; };
+    card.querySelector('#lf-x').onclick = close;
+    card.querySelector('#lf-cancel').onclick = close;
+    bd.onclick = (e) => { if (e.target === bd) close(); };
+    card.querySelector('#lf-go').onclick = async () => {
+      const queries = this.lfParseQueries(listTa.value);
+      if (!queries.length) { window.Native.call('system.toast', { text: 'Введите хотя бы одно имя файла' }); return; }
+      const params = { allFolders: allCb.checked, folderMask: allCb.checked ? maskIn.value.trim().toLowerCase() : '', queries };
+      close();
+      await this.executeListFilter(params);
+    };
+    setTimeout(() => listTa.focus(), 50);
+  }
+  async executeListFilter(params) {
+    const st = this.store.get(), api = window.__myEcoApi;
+    this.listFilterState = { params, loading: true, groups: [], missing: [], liveCount: 0, delCount: 0 };
+    this.store.set({ selection: new Set() }); this.render({ resetScroll: true });
+    try {
+      const vaultRoot = (api?.vault?.getConfig?.()?.vaultDir || '').replace(/\/+$/, '');
+      const curPath = st.currentPath || '';
+      const roots = [];
+      if (params.allFolders) {
+        const set = new Set((this.getAllowedDirs() || []).map(d => String(d).replace(/\/+$/, '')).filter(Boolean));
+        if (vaultRoot) set.add(vaultRoot);
+        roots.push(...set);
+      } else if (curPath) roots.push(curPath);
+      const liveMap = new Map();
+      for (const root of roots) {
+        try {
+          const r = await window.Native.call('fs.walk', { path: root, includeHidden: false, includeDirs: false, maxDepth: 15, maxItems: 50000 });
+          for (const it of r.items || []) {
+            if (it.isDir || liveMap.has(it.path)) continue;
+            const dir = it.path.slice(0, it.path.lastIndexOf('/'));
+            if (params.allFolders && params.folderMask && !dir.toLowerCase().includes(params.folderMask)) continue;
+            liveMap.set(it.path, { ...it, dir });
+          }
+        } catch (_) {}
+      }
+      const liveArr = Array.from(liveMap.values());
+      const qMatchesLive = params.queries.map(() => []);
+      const liveMatchedSet = new Map();
+      for (const f of liveArr) {
+        const fs = this.lfStripExt(f.name).toLowerCase();
+        for (let qi = 0; qi < params.queries.length; qi++) {
+          if (fs.startsWith(params.queries[qi].stem)) { qMatchesLive[qi].push(f); if (!liveMatchedSet.has(f.path)) liveMatchedSet.set(f.path, f); }
+        }
+      }
+      const dupPaths = new Set();
+      for (const arr of qMatchesLive) if (arr.length > 1) for (const f of arr) dupPaths.add(f.path);
+      const delMatches = [];
+      const qMatchedDel = new Set();
+      const checkVault = Boolean(api?.vault && vaultRoot && (params.allFolders || api.vault.isInsideVault(curPath)));
+      if (checkVault) {
+        try {
+          await api.vault.openDb();
+          const dr = await window.Native.call('db.query', { alias: 'archivarius', sql: "SELECT name, path, size, tags FROM archivarius WHERE lower(tags) LIKE '%del%'" });
+          const curRel = (!params.allFolders && api.vault.isInsideVault(curPath)) ? curPath.slice(vaultRoot.length).replace(/^\/+|\/+$/g, '') : '';
+          for (const row of dr.rows || []) {
+            const tks = String(row.tags || '').toLowerCase().split(/\s+/);
+            if (!tks.includes('del')) continue;
+            const rel = String(row.path || '').replace(/^\/+|\/+$/g, '');
+            if (!params.allFolders && curRel && rel !== curRel && !rel.startsWith(curRel + '/')) continue;
+            const fullDir = rel ? `${vaultRoot}/${rel}` : vaultRoot;
+            if (params.allFolders && params.folderMask && !fullDir.toLowerCase().includes(params.folderMask)) continue;
+            const rs = this.lfStripExt(row.name).toLowerCase();
+            for (let qi = 0; qi < params.queries.length; qi++) {
+              if (rs.startsWith(params.queries[qi].stem)) { qMatchedDel.add(qi); delMatches.push({ name: row.name, path: `${fullDir}/${row.name}`, dir: fullDir, size: Number(row.size) || 0, mtime: 0, isDir: false, isVirtual: true, virtKind: 'deleted' }); break; }
+            }
+          }
+        } catch (_) {}
+      }
+      const missing = params.queries.filter((_, qi) => qMatchesLive[qi].length === 0 && !qMatchedDel.has(qi)).map(q => ({ name: q.raw, path: `__missing__:${q.stem}`, dir: '', size: 0, mtime: 0, isDir: false, isVirtual: true, virtKind: 'missing', queryName: q.raw }));
+      const liveFinal = Array.from(liveMatchedSet.values()).map(f => ({ ...f, isDupMatch: dupPaths.has(f.path), isVirtual: false }));
+      for (const en of this.enrichers) await en(liveFinal);
+      const grpMap = new Map();
+      for (const it of [...liveFinal, ...delMatches]) { if (!grpMap.has(it.dir)) grpMap.set(it.dir, []); grpMap.get(it.dir).push(it); }
+      const { naturalCompare } = this.format;
+      const groups = Array.from(grpMap.entries()).sort((a, b) => naturalCompare(a[0], b[0])).map(([dir, items]) => ({ dir, items: items.sort((a, b) => naturalCompare(a.name, b.name)) }));
+      this.store.set({ rawItems: liveFinal, visibleItems: liveFinal, page: 1 });
+      this.listFilterState = { params, loading: false, groups, missing, liveCount: liveFinal.length, delCount: delMatches.length };
+      this.render({ resetScroll: true });
+    } catch (err) {
+      this.listFilterState = { params, loading: false, error: err.message, groups: [], missing: [], liveCount: 0, delCount: 0 };
+      this.render({ resetScroll: true });
+    }
+  }
+  renderListFilterBody(body, st) {
+    const lf = this.listFilterState;
+    const bn = document.createElement('div'); bn.className = 'lf-banner';
+    const txt = lf.loading ? 'Поиск по списку...' : (lf.error ? `Ошибка: ${lf.error}` : `Найдено: ${lf.liveCount} · Удалено: ${lf.delCount} · Не найдено: ${lf.missing.length}`);
+    bn.innerHTML = `<span>${this.esc(txt)}</span><button class="btn sm" id="lf-reset">Сброс</button>`;
+    bn.querySelector('#lf-reset').onclick = () => this.clearListFilter();
+    body.appendChild(bn);
+    if (lf.loading || lf.error) return;
+    const { formatSize, getExt } = this.format;
+    const liveAll = lf.groups.flatMap(g => g.items.filter(i => !i.isVirtual));
+    const showDirHdr = lf.groups.length > 1 || lf.params.allFolders;
+    const attachCopy = (el, qn) => { el.onclick = async (e) => { e.stopPropagation(); try { await navigator.clipboard.writeText(qn); } catch (_) {} window.Native.call('system.toast', { text: `Скопировано: ${qn}` }); }; };
+    const drawGroup = (title, items, isMiss) => {
+      if (title) { const gh = document.createElement('div'); gh.className = 'lf-group-hdr' + (isMiss ? ' missing' : ''); gh.textContent = title; body.appendChild(gh); }
+      const lives = items.filter(i => !i.isVirtual);
+      if (st.viewMode === 'table') {
+        const tbl = document.createElement('table'); tbl.className = 'file-table'; tbl.innerHTML = `<tbody></tbody>`; const tb = tbl.querySelector('tbody');
+        items.forEach(it => {
+          const tr = document.createElement('tr'); tr.className = 'row-item' + (it.isVirtual ? ' is-virtual' : (st.selection.has(it.path) ? ' selected' : ''));
+          if (!it.isVirtual) { tr.dataset.itemPath = it.path; tr.dataset.fileIdx = String(this.renderedFilePaths.length); this.renderedFilePaths.push(it.path); }
+          const ic = it.virtKind === 'missing' ? '❓' : (it.virtKind === 'deleted' ? '��️' : (IMAGE_EXTS.has(getExt(it.name)) ? '��️' : '��'));
+          const dp = it.isDupMatch ? ' <span title="Дубль" style="color:#fbbf24">⧉</span>' : '';
+          const sz = it.virtKind === 'missing' ? 'Не найден' : (it.virtKind === 'deleted' ? 'Удалён' : formatSize(it.size, false));
+          tr.innerHTML = `<td><div class="name-cell"><span class="row-icon">${ic}</span><div class="name-text">${this.esc(it.name)}${dp}</div></div></td><td class="col-size">${this.esc(sz)}</td>`;
+          if (it.virtKind === 'missing') attachCopy(tr, it.queryName);
+          tb.appendChild(tr);
+        });
+        if (lives.length) this.attachContainerInteractions(tb, liveAll);
+        body.appendChild(tbl);
+      } else {
+        const g = document.createElement('div'); g.className = `file-grid cols-${st.gridCols}`;
+        items.forEach(it => {
+          const ext = getExt(it.name); const tile = document.createElement('div');
+          tile.className = 'tile' + (it.isVirtual ? ' is-virtual' : (st.selection.has(it.path) ? ' selected' : ''));
+          if (!it.isVirtual) { tile.dataset.itemPath = it.path; tile.dataset.fileIdx = String(this.renderedFilePaths.length); this.renderedFilePaths.push(it.path); }
+          const tw = document.createElement('div'); tw.className = 'tile-thumb-wrap';
+          if (it.virtKind === 'missing') tw.innerHTML = `<div class="tile-virt-icon">?</div>`;
+          else if (it.virtKind === 'deleted') tw.innerHTML = `<div class="tile-virt-icon del">��️</div>`;
+          else if (IMAGE_EXTS.has(ext)) { const img = document.createElement('img'); img.className = 'tile-thumb'; img.loading = 'lazy'; img.src = window.Native.mediaUrl(it.path, (ext === 'heic' || ext === 'heif' || ext === 'avif') ? (st.gridCols === 1 ? 960 : 480) : 0, `${it.size}_${it.mtime}`); tw.appendChild(img); }
+          else tw.innerHTML = `<div class="tile-file-ext-big">${this.esc(ext || 'FILE')}</div>`;
+          if (it.isDupMatch) { const db = document.createElement('span'); db.className = 'tile-dup-badge'; db.textContent = '⧉'; tw.appendChild(db); }
+          const sub = it.virtKind === 'missing' ? 'Не найден' : (it.virtKind === 'deleted' ? 'Удалён (DB)' : formatSize(it.size, false));
+          const inf = document.createElement('div'); inf.className = 'tile-info'; inf.innerHTML = `<div class="tile-name">${this.esc(it.name)}</div><div class="tile-meta-row"><span>${this.esc(sub)}</span></div>`;
+          tile.append(tw, inf);
+          if (it.virtKind === 'missing') attachCopy(tile, it.queryName);
+          g.appendChild(tile);
+        });
+        if (lives.length) this.attachContainerInteractions(g, liveAll);
+        body.appendChild(g);
+      }
+    };
+    for (const grp of lf.groups) drawGroup(showDirHdr ? grp.dir : '', grp.items, false);
+    if (lf.missing.length) drawGroup(`Не найдено (${lf.missing.length})`, lf.missing, true);
+    this.bulkContainer = document.createElement('div'); this.rootEl.appendChild(this.bulkContainer); this.renderBulkBar();
   }
 
   esc(s) {
