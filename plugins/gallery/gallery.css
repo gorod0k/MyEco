@@ -461,3 +461,7 @@
 .tile-virt-icon.del{color:#f87171}
 .lf-input-disabled:disabled{opacity:.42;background:#12141a;color:#6e7681;border-color:#222630;cursor:not-allowed}
 .row-item.is-virtual{opacity:.75}
+
+.lf-loading{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:48px 16px;color:var(--muted);font-size:13px}
+.lf-spinner{width:28px;height:28px;border:3px solid var(--border);border-top-color:var(--accent);border-radius:50%;animation:lf-spin .8s linear infinite}
+@keyframes lf-spin{to{transform:rotate(360deg)}}

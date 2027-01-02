@@ -722,7 +722,7 @@ export async function init(api) {
   api.screens.register({
     id: 'wa',
     title: 'WhatsApp',
-    icon: '��',
+    icon: '💬',
     order: 42,
     kind: 'webview',
     url: WA_URL,

@@ -840,6 +840,16 @@ export class BrowserView {
       bc.appendChild(c);
     });
 
+    if (this.listFilterState) {
+      const lfP = this.listFilterState.params;
+      const lfLabel = lfP.allFolders ? (lfP.folderMask ? `*${lfP.folderMask}*` : '*все папки*') : '*подпапки*';
+      bc.querySelectorAll('.crumb.current').forEach(el => el.classList.remove('current'));
+      const lSep = document.createElement('span'); lSep.className = 'crumb-sep'; lSep.textContent = '›';
+      const lCr = document.createElement('span'); lCr.className = 'crumb current'; lCr.textContent = lfLabel; lCr.onclick = () => this.openListFilterModal();
+      if (lfP.allFolders) { while (bc.childNodes.length > 2) bc.removeChild(bc.lastChild); }
+      else { bc.appendChild(lSep); }
+      bc.appendChild(lCr);
+    }
     const infoBtn = document.createElement('button');
     infoBtn.className = 'btn sm icon-btn crumb-info-btn';
     infoBtn.title = 'Информация о папке';
@@ -866,7 +876,7 @@ export class BrowserView {
       b.className = 'btn sm' + (active ? ' active' : '');
       b.textContent = s.label + arrow;
       b.onclick = () => {
-        const nextDir = active ? (st.sortDir === 'asc' ? 'desc' : 'asc') : 'asc';
+        const nextDir = active ? (st.sortDir === 'asc' ? 'desc' : 'asc') : (s.key === 'mtime' ? 'desc' : 'asc');
         this.store.set({ sortBy: s.key, sortDir: nextDir, page: 1 });
         this.recompute({ resetScroll: true });
       };
@@ -1242,6 +1252,7 @@ export class BrowserView {
     this.bulkContainer.innerHTML = '';
     const st = this.store.get();
     const sel = st.selection;
+    document.body.classList.toggle('has-bulk-bar', sel.size > 0);
     if (sel.size === 0) return;
 
     const { getExt } = this.format;
@@ -1379,31 +1390,31 @@ export class BrowserView {
       }
       const dupPaths = new Set();
       for (const arr of qMatchesLive) if (arr.length > 1) for (const f of arr) dupPaths.add(f.path);
-      const delMatches = [];
-      const qMatchedDel = new Set();
+      const delMatches = []; const qMatchedDel = new Set(); const vaultTagsMap = new Map();
       const checkVault = Boolean(api?.vault && vaultRoot && (params.allFolders || api.vault.isInsideVault(curPath)));
       if (checkVault) {
         try {
           await api.vault.openDb();
-          const dr = await window.Native.call('db.query', { alias: 'archivarius', sql: "SELECT name, path, size, tags FROM archivarius WHERE lower(tags) LIKE '%del%'" });
+          const qr = await window.Native.call('db.query', { alias: 'archivarius', sql: "SELECT name, path, size, tags FROM archivarius WHERE tags != ''" });
           const curRel = (!params.allFolders && api.vault.isInsideVault(curPath)) ? curPath.slice(vaultRoot.length).replace(/^\/+|\/+$/g, '') : '';
-          for (const row of dr.rows || []) {
-            const tks = String(row.tags || '').toLowerCase().split(/\s+/);
-            if (!tks.includes('del')) continue;
+          for (const row of qr.rows || []) {
             const rel = String(row.path || '').replace(/^\/+|\/+$/g, '');
-            if (!params.allFolders && curRel && rel !== curRel && !rel.startsWith(curRel + '/')) continue;
             const fullDir = rel ? `${vaultRoot}/${rel}` : vaultRoot;
+            const fullPath = `${fullDir}/${row.name}`;
+            const tks = String(row.tags || '').split(/\s+/).map(x => x.trim()).filter(Boolean);
+            if (tks.length) vaultTagsMap.set(fullPath, tks);
+            if (!tks.some(x => x.toLowerCase() === 'del')) continue;
+            if (!params.allFolders && curRel && rel !== curRel && !rel.startsWith(curRel + '/')) continue;
             if (params.allFolders && params.folderMask && !fullDir.toLowerCase().includes(params.folderMask)) continue;
             const rs = this.lfStripExt(row.name).toLowerCase();
             for (let qi = 0; qi < params.queries.length; qi++) {
-              if (rs.startsWith(params.queries[qi].stem)) { qMatchedDel.add(qi); delMatches.push({ name: row.name, path: `${fullDir}/${row.name}`, dir: fullDir, size: Number(row.size) || 0, mtime: 0, isDir: false, isVirtual: true, virtKind: 'deleted' }); break; }
+              if (rs.startsWith(params.queries[qi].stem)) { qMatchedDel.add(qi); delMatches.push({ name: row.name, path: fullPath, dir: fullDir, size: Number(row.size) || 0, mtime: 0, isDir: false, isVirtual: true, virtKind: 'deleted', tags: tks }); break; }
             }
           }
         } catch (_) {}
       }
       const missing = params.queries.filter((_, qi) => qMatchesLive[qi].length === 0 && !qMatchedDel.has(qi)).map(q => ({ name: q.raw, path: `__missing__:${q.stem}`, dir: '', size: 0, mtime: 0, isDir: false, isVirtual: true, virtKind: 'missing', queryName: q.raw }));
-      const liveFinal = Array.from(liveMatchedSet.values()).map(f => ({ ...f, isDupMatch: dupPaths.has(f.path), isVirtual: false }));
-      for (const en of this.enrichers) await en(liveFinal);
+      const liveFinal = Array.from(liveMatchedSet.values()).map(f => ({ ...f, isDupMatch: dupPaths.has(f.path), isVirtual: false, tags: vaultTagsMap.get(f.path) || f.tags || [] }));
       const grpMap = new Map();
       for (const it of [...liveFinal, ...delMatches]) { if (!grpMap.has(it.dir)) grpMap.set(it.dir, []); grpMap.get(it.dir).push(it); }
       const { naturalCompare } = this.format;
@@ -1423,18 +1434,20 @@ export class BrowserView {
     bn.innerHTML = `<span>${this.esc(txt)}</span><button class="btn sm" id="lf-reset">Сброс</button>`;
     bn.querySelector('#lf-reset').onclick = () => this.clearListFilter();
     body.appendChild(bn);
-    if (lf.loading || lf.error) return;
+    if (lf.loading) { const sp = document.createElement('div'); sp.className = 'lf-loading'; sp.innerHTML = `<div class="lf-spinner"></div><div>Сканирование папок...</div>`; body.appendChild(sp); return; }
+    if (lf.error) return;
     const { formatSize, getExt } = this.format;
     const liveAll = lf.groups.flatMap(g => g.items.filter(i => !i.isVirtual));
-    const showDirHdr = lf.groups.length > 1 || lf.params.allFolders;
     const attachCopy = (el, qn) => { el.onclick = async (e) => { e.stopPropagation(); try { await navigator.clipboard.writeText(qn); } catch (_) {} window.Native.call('system.toast', { text: `Скопировано: ${qn}` }); }; };
+    const makeTagsEl = (tags, extraCls) => { if (!tags || !tags.length) return null; const d = document.createElement('div'); d.className = 'item-badges' + (extraCls ? ' ' + extraCls : ''); tags.forEach(t => { const sp = document.createElement('span'); sp.className = 'tag-chip'; sp.textContent = t; d.appendChild(sp); }); return d; };
     const drawGroup = (title, items, isMiss) => {
       if (title) { const gh = document.createElement('div'); gh.className = 'lf-group-hdr' + (isMiss ? ' missing' : ''); gh.textContent = title; body.appendChild(gh); }
       const lives = items.filter(i => !i.isVirtual);
       if (st.viewMode === 'table') {
         const tbl = document.createElement('table'); tbl.className = 'file-table'; tbl.innerHTML = `<tbody></tbody>`; const tb = tbl.querySelector('tbody');
         items.forEach(it => {
-          const tr = document.createElement('tr'); tr.className = 'row-item' + (it.isVirtual ? ' is-virtual' : (st.selection.has(it.path) ? ' selected' : ''));
+          const tagsEl = (!it.isVirtual || it.virtKind === 'deleted') ? makeTagsEl(it.tags, 'item-badges-table') : null;
+          const tr = document.createElement('tr'); tr.className = 'row-item' + (tagsEl ? ' has-tags' : '') + (it.isVirtual ? ' is-virtual' : (st.selection.has(it.path) ? ' selected' : ''));
           if (!it.isVirtual) { tr.dataset.itemPath = it.path; tr.dataset.fileIdx = String(this.renderedFilePaths.length); this.renderedFilePaths.push(it.path); }
           const ic = it.virtKind === 'missing' ? '❓' : (it.virtKind === 'deleted' ? '��️' : (IMAGE_EXTS.has(getExt(it.name)) ? '��️' : '��'));
           const dp = it.isDupMatch ? ' <span title="Дубль" style="color:#fbbf24">⧉</span>' : '';
@@ -1442,6 +1455,7 @@ export class BrowserView {
           tr.innerHTML = `<td><div class="name-cell"><span class="row-icon">${ic}</span><div class="name-text">${this.esc(it.name)}${dp}</div></div></td><td class="col-size">${this.esc(sz)}</td>`;
           if (it.virtKind === 'missing') attachCopy(tr, it.queryName);
           tb.appendChild(tr);
+          if (tagsEl) { const trT = document.createElement('tr'); trT.className = 'row-tags' + (!it.isVirtual && st.selection.has(it.path) ? ' selected' : ''); if (!it.isVirtual) { trT.dataset.itemPath = it.path; trT.dataset.fileIdx = tr.dataset.fileIdx; } const tdT = document.createElement('td'); tdT.colSpan = 2; tdT.className = 'row-tags-cell'; tdT.appendChild(tagsEl); trT.appendChild(tdT); tb.appendChild(trT); }
         });
         if (lives.length) this.attachContainerInteractions(tb, liveAll);
         body.appendChild(tbl);
@@ -1459,6 +1473,7 @@ export class BrowserView {
           if (it.isDupMatch) { const db = document.createElement('span'); db.className = 'tile-dup-badge'; db.textContent = '⧉'; tw.appendChild(db); }
           const sub = it.virtKind === 'missing' ? 'Не найден' : (it.virtKind === 'deleted' ? 'Удалён (DB)' : formatSize(it.size, false));
           const inf = document.createElement('div'); inf.className = 'tile-info'; inf.innerHTML = `<div class="tile-name">${this.esc(it.name)}</div><div class="tile-meta-row"><span>${this.esc(sub)}</span></div>`;
+          const tagsEl = makeTagsEl(it.tags, ''); if (tagsEl) inf.appendChild(tagsEl);
           tile.append(tw, inf);
           if (it.virtKind === 'missing') attachCopy(tile, it.queryName);
           g.appendChild(tile);
@@ -1467,7 +1482,7 @@ export class BrowserView {
         body.appendChild(g);
       }
     };
-    for (const grp of lf.groups) drawGroup(showDirHdr ? grp.dir : '', grp.items, false);
+    for (const grp of lf.groups) drawGroup(grp.dir || st.currentPath || '/', grp.items, false);
     if (lf.missing.length) drawGroup(`Не найдено (${lf.missing.length})`, lf.missing, true);
     this.bulkContainer = document.createElement('div'); this.rootEl.appendChild(this.bulkContainer); this.renderBulkBar();
   }

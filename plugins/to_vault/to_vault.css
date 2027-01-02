@@ -179,3 +179,5 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+body.has-bulk-bar .tv-bg-bar { bottom: 112px; }

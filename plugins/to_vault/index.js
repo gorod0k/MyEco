@@ -85,6 +85,12 @@ function parseDateFromFilename(name) {
   return null;
 }
 
+function buildFolderTags(relPath) {
+  const segs = String(relPath || '').replace(/^\/+|\/+$/g, '').split('/').filter(Boolean);
+  if (segs.length > 0 && segs[0].toLowerCase() === 'фото') segs.shift();
+  return prepareTags(segs.join(' '));
+}
+
 function prepareTags(rawStr) {
   const cleaned = String(rawStr || '').replace(/[^\p{L}\p{N}_\s]/gu, ' ');
   const parts = cleaned.split(/\s+/).map((s) => s.trim().toLowerCase()).filter(Boolean);
@@ -1131,7 +1137,7 @@ export async function init(api) {
     autoTagsHint.className = 'tv-auto-tags';
 
     function updateAutoTagsHint(relPath) {
-      const tags = prepareTags(String(relPath || '').replace(/\//g, ' '));
+      const tags = buildFolderTags(relPath);
       autoTagsHint.textContent = tags ? `Авто-теги папки: ${tags}` : 'Авто-теги папки: —';
     }
 
@@ -1336,7 +1342,7 @@ export async function init(api) {
 
   function buildTransferVideoPayload({ videoEntries, targetDir, relPath, commonTags }) {
     const presetSpec = VIDEO_PRESETS[cfg.videoPreset] || VIDEO_PRESETS.normal;
-    const folderTags = relPath.replace(/\//g, ' ');
+    const folderTags = buildFolderTags(relPath);
     const tasks = videoEntries.map((entry, idx) => ({
       idx,
       inPlace: false,
@@ -1384,7 +1390,7 @@ export async function init(api) {
     }
 
     const hasAvifWork = useAvif && syncEntries.some((e) => AVIF_CONVERT_EXTS.has(e.ext));
-    const folderTags = relPath.replace(/\//g, ' ');
+    const folderTags = buildFolderTags(relPath);
 
     if (hasAvifWork) {
       const photoTasks = syncEntries.map((entry) => ({
