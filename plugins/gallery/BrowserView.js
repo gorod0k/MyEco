@@ -855,7 +855,7 @@ export class BrowserView {
     infoBtn.title = 'Информация о папке';
     infoBtn.innerHTML = infoSvg();
     infoBtn.onclick = () => this.openFolderInfoModal();
-    bc.appendChild(infoBtn);
+    if (!this.listFilterState) bc.appendChild(infoBtn);
 
     header.appendChild(bc);
 
@@ -1327,6 +1327,7 @@ export class BrowserView {
     return out;
   }
   clearListFilter() {
+    document.getElementById('__lf_spin')?.remove();
     const st = this.store.get();
     this.listFilterState = null;
     if (st.currentPath) this.loadDir(st.currentPath, { restoreScroll: true });
@@ -1358,6 +1359,13 @@ export class BrowserView {
     const st = this.store.get(), api = window.__myEcoApi;
     this.listFilterState = { params, loading: true, groups: [], missing: [], liveCount: 0, delCount: 0 };
     this.store.set({ selection: new Set() }); this.render({ resetScroll: true });
+    document.getElementById('__lf_spin')?.remove();
+    if (!document.getElementById('__lf_spin_kf')) { const stEl = document.createElement('style'); stEl.id = '__lf_spin_kf'; stEl.textContent = '@keyframes lfSpin{to{transform:rotate(360deg)}}'; document.head.appendChild(stEl); }
+    const _sp = document.createElement('div'); _sp.id = '__lf_spin';
+    _sp.style.cssText = 'position:fixed;inset:0;z-index:1200;background:rgba(0,0,0,0.55);display:flex;align-items:center;justify-content:center';
+    _sp.innerHTML = '<div style="background:#171a21;border:1px solid #2a303d;border-radius:12px;padding:18px 24px;display:flex;flex-direction:column;align-items:center;gap:10px;color:#e6edf3;font-size:13px"><div style="width:30px;height:30px;border:3px solid #2a303d;border-top-color:#3b82f6;border-radius:50%;animation:lfSpin .8s linear infinite"></div><div>Поиск по списку...</div></div>';
+    document.body.appendChild(_sp);
+    await new Promise(r => requestAnimationFrame(() => setTimeout(r, 30)));
     try {
       const vaultRoot = (api?.vault?.getConfig?.()?.vaultDir || '').replace(/\/+$/, '');
       const curPath = st.currentPath || '';
@@ -1429,6 +1437,7 @@ export class BrowserView {
   }
   renderListFilterBody(body, st) {
     const lf = this.listFilterState;
+    if (!lf.loading) document.getElementById('__lf_spin')?.remove();
     const bn = document.createElement('div'); bn.className = 'lf-banner';
     const txt = lf.loading ? 'Поиск по списку...' : (lf.error ? `Ошибка: ${lf.error}` : `Найдено: ${lf.liveCount} · Удалено: ${lf.delCount} · Не найдено: ${lf.missing.length}`);
     bn.innerHTML = `<span>${this.esc(txt)}</span><button class="btn sm" id="lf-reset">Сброс</button>`;
@@ -1441,7 +1450,7 @@ export class BrowserView {
     const attachCopy = (el, qn) => { el.onclick = async (e) => { e.stopPropagation(); try { await navigator.clipboard.writeText(qn); } catch (_) {} window.Native.call('system.toast', { text: `Скопировано: ${qn}` }); }; };
     const makeTagsEl = (tags, extraCls) => { if (!tags || !tags.length) return null; const d = document.createElement('div'); d.className = 'item-badges' + (extraCls ? ' ' + extraCls : ''); tags.forEach(t => { const sp = document.createElement('span'); sp.className = 'tag-chip'; sp.textContent = t; d.appendChild(sp); }); return d; };
     const drawGroup = (title, items, isMiss) => {
-      if (title) { const gh = document.createElement('div'); gh.className = 'lf-group-hdr' + (isMiss ? ' missing' : ''); gh.textContent = title; body.appendChild(gh); }
+      if (title) { const gh = document.createElement('div'); gh.className = 'lf-group-hdr' + (isMiss ? ' missing' : ''); gh.style.cssText = 'padding:7px 10px;background:#0f1115;border-bottom:1px solid #2a303d;font-size:12px;font-weight:700;word-break:break-all;color:' + (isMiss ? '#fbbf24' : '#93c5fd'); gh.textContent = title; body.appendChild(gh); }
       const lives = items.filter(i => !i.isVirtual);
       if (st.viewMode === 'table') {
         const tbl = document.createElement('table'); tbl.className = 'file-table'; tbl.innerHTML = `<tbody></tbody>`; const tb = tbl.querySelector('tbody');
