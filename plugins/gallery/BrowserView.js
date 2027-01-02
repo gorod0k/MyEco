@@ -1357,66 +1357,93 @@ export class BrowserView {
   }
   async executeListFilter(params) {
     const st = this.store.get(), api = window.__myEcoApi;
+    this._lfCancel = false;
     this.listFilterState = { params, loading: true, groups: [], missing: [], liveCount: 0, delCount: 0 };
     this.store.set({ selection: new Set() }); this.render({ resetScroll: true });
     document.getElementById('__lf_spin')?.remove();
     if (!document.getElementById('__lf_spin_kf')) { const stEl = document.createElement('style'); stEl.id = '__lf_spin_kf'; stEl.textContent = '@keyframes lfSpin{to{transform:rotate(360deg)}}'; document.head.appendChild(stEl); }
     const _sp = document.createElement('div'); _sp.id = '__lf_spin';
     _sp.style.cssText = 'position:fixed;inset:0;z-index:1200;background:rgba(0,0,0,0.55);display:flex;align-items:center;justify-content:center';
-    _sp.innerHTML = '<div style="background:#171a21;border:1px solid #2a303d;border-radius:12px;padding:18px 24px;display:flex;flex-direction:column;align-items:center;gap:10px;color:#e6edf3;font-size:13px"><div style="width:30px;height:30px;border:3px solid #2a303d;border-top-color:#3b82f6;border-radius:50%;animation:lfSpin .8s linear infinite"></div><div>Поиск по списку...</div></div>';
+    _sp.innerHTML = '<div style="background:#171a21;border:1px solid #2a303d;border-radius:12px;padding:18px 24px;display:flex;flex-direction:column;align-items:center;gap:10px;color:#e6edf3;font-size:13px;min-width:210px"><div style="width:30px;height:30px;border:3px solid #2a303d;border-top-color:#3b82f6;border-radius:50%;animation:lfSpin .8s linear infinite"></div><div id="__lf_spin_txt">Поиск...</div><button id="__lf_spin_cancel" class="btn sm">Отмена</button></div>';
     document.body.appendChild(_sp);
-    await new Promise(r => requestAnimationFrame(() => setTimeout(r, 30)));
+    _sp.querySelector('#__lf_spin_cancel').onclick = () => { this._lfCancel = true; };
+    const setSpTxt = (t) => { const el = document.getElementById('__lf_spin_txt'); if (el) el.textContent = t; };
+    await new Promise(r => requestAnimationFrame(() => setTimeout(r, 20)));
     try {
       const vaultRoot = (api?.vault?.getConfig?.()?.vaultDir || '').replace(/\/+$/, '');
       const curPath = st.currentPath || '';
       const roots = [];
       if (params.allFolders) {
-        const set = new Set((this.getAllowedDirs() || []).map(d => String(d).replace(/\/+$/, '')).filter(Boolean));
-        if (vaultRoot) set.add(vaultRoot);
-        roots.push(...set);
+        const rSet = new Set((this.getAllowedDirs() || []).map(d => String(d).replace(/\/+$/, '')).filter(Boolean));
+        if (vaultRoot) rSet.add(vaultRoot);
+        roots.push(...rSet);
       } else if (curPath) roots.push(curPath);
-      const liveMap = new Map();
+      const dirSet = new Set();
       for (const root of roots) {
+        if (this._lfCancel) break;
+        dirSet.add(root);
         try {
-          const r = await window.Native.call('fs.walk', { path: root, includeHidden: false, includeDirs: false, maxDepth: 15, maxItems: 50000 });
-          for (const it of r.items || []) {
-            if (it.isDir || liveMap.has(it.path)) continue;
-            const dir = it.path.slice(0, it.path.lastIndexOf('/'));
-            if (params.allFolders && params.folderMask && !dir.toLowerCase().includes(params.folderMask)) continue;
-            liveMap.set(it.path, { ...it, dir });
-          }
+          const dr = await window.Native.call('fs.walk', { path: root, onlyDirs: true, includeDirs: true, includeHidden: false, maxDepth: 12, maxItems: 5000 });
+          for (const d of dr.items || []) if (d.path) dirSet.add(d.path.replace(/\/+$/, ''));
         } catch (_) {}
       }
-      const liveArr = Array.from(liveMap.values());
+      const dirs = Array.from(dirSet).filter(d => !params.allFolders || !params.folderMask || d.toLowerCase().includes(params.folderMask));
       const qMatchesLive = params.queries.map(() => []);
       const liveMatchedSet = new Map();
-      for (const f of liveArr) {
-        const fs = this.lfStripExt(f.name).toLowerCase();
-        for (let qi = 0; qi < params.queries.length; qi++) {
-          if (fs.startsWith(params.queries[qi].stem)) { qMatchesLive[qi].push(f); if (!liveMatchedSet.has(f.path)) liveMatchedSet.set(f.path, f); }
-        }
+      for (let di = 0; di < dirs.length; di++) {
+        if (this._lfCancel) break;
+        if (dirs.length > 2 && (di === 0 || di % 5 === 0 || di + 1 === dirs.length)) setSpTxt(`Папка ${di + 1}/${dirs.length}`);
+        try {
+          const ld = await window.Native.call('fs.listDir', { path: dirs[di] });
+          for (const f of ld.items || []) {
+            if (f.isDir) continue;
+            const fs = this.lfStripExt(f.name).toLowerCase();
+            for (let qi = 0; qi < params.queries.length; qi++) {
+              if (fs.startsWith(params.queries[qi].stem)) {
+                const item = { ...f, dir: dirs[di] };
+                qMatchesLive[qi].push(item);
+                if (!liveMatchedSet.has(f.path)) liveMatchedSet.set(f.path, item);
+              }
+            }
+          }
+        } catch (_) {}
       }
       const dupPaths = new Set();
       for (const arr of qMatchesLive) if (arr.length > 1) for (const f of arr) dupPaths.add(f.path);
       const delMatches = []; const qMatchedDel = new Set(); const vaultTagsMap = new Map();
-      const checkVault = Boolean(api?.vault && vaultRoot && (params.allFolders || api.vault.isInsideVault(curPath)));
+      const checkVault = Boolean(!this._lfCancel && api?.vault && vaultRoot && (params.allFolders || api.vault.isInsideVault(curPath)));
       if (checkVault) {
+        setSpTxt('Проверка БД...');
+        const escLike = (v) => String(v).replace(/\^/g, '^^').replace(/%/g, '^%').replace(/_/g, '^_');
+        const curRel = (!params.allFolders && api.vault.isInsideVault(curPath)) ? curPath.slice(vaultRoot.length).replace(/^\/+|\/+$/g, '') : '';
         try {
           await api.vault.openDb();
-          const qr = await window.Native.call('db.query', { alias: 'archivarius', sql: "SELECT name, path, size, tags FROM archivarius WHERE tags != ''" });
-          const curRel = (!params.allFolders && api.vault.isInsideVault(curPath)) ? curPath.slice(vaultRoot.length).replace(/^\/+|\/+$/g, '') : '';
-          for (const row of qr.rows || []) {
-            const rel = String(row.path || '').replace(/^\/+|\/+$/g, '');
-            const fullDir = rel ? `${vaultRoot}/${rel}` : vaultRoot;
-            const fullPath = `${fullDir}/${row.name}`;
-            const tks = String(row.tags || '').split(/\s+/).map(x => x.trim()).filter(Boolean);
-            if (tks.length) vaultTagsMap.set(fullPath, tks);
-            if (!tks.some(x => x.toLowerCase() === 'del')) continue;
-            if (!params.allFolders && curRel && rel !== curRel && !rel.startsWith(curRel + '/')) continue;
-            if (params.allFolders && params.folderMask && !fullDir.toLowerCase().includes(params.folderMask)) continue;
-            const rs = this.lfStripExt(row.name).toLowerCase();
-            for (let qi = 0; qi < params.queries.length; qi++) {
-              if (rs.startsWith(params.queries[qi].stem)) { qMatchedDel.add(qi); delMatches.push({ name: row.name, path: fullPath, dir: fullDir, size: Number(row.size) || 0, mtime: 0, isDir: false, isVirtual: true, virtKind: 'deleted', tags: tks }); break; }
+          const liveNames = Array.from(new Set(Array.from(liveMatchedSet.values()).filter(f => api.vault.isInsideVault(f.path)).map(f => f.name)));
+          for (let i = 0; i < liveNames.length; i += 30) {
+            const ch = liveNames.slice(i, i + 30);
+            const tr = await window.Native.call('db.query', { alias: 'archivarius', sql: `SELECT name, path, tags FROM archivarius WHERE tags != '' AND name IN (${ch.map(() => '?').join(',')})`, params: ch });
+            for (const row of tr.rows || []) {
+              const rel = String(row.path || '').replace(/^\/+|\/+$/g, '');
+              const fp = rel ? `${vaultRoot}/${rel}/${row.name}` : `${vaultRoot}/${row.name}`;
+              const tks = String(row.tags || '').split(/\s+/).map(x => x.trim()).filter(Boolean);
+              if (tks.length) vaultTagsMap.set(fp, tks);
+            }
+          }
+          for (let i = 0; i < params.queries.length; i += 20) {
+            const ch = params.queries.slice(i, i + 20);
+            const conds = ch.map(() => "name LIKE ? ESCAPE '^'").join(' OR ');
+            const dr = await window.Native.call('db.query', { alias: 'archivarius', sql: `SELECT name, path, size, tags FROM archivarius WHERE lower(tags) LIKE '%del%' AND (${conds})`, params: ch.map(q => `${escLike(q.stem)}%`) });
+            for (const row of dr.rows || []) {
+              const tks = String(row.tags || '').split(/\s+/).map(x => x.trim()).filter(Boolean);
+              if (!tks.some(x => x.toLowerCase() === 'del')) continue;
+              const rel = String(row.path || '').replace(/^\/+|\/+$/g, '');
+              if (!params.allFolders && curRel && rel !== curRel && !rel.startsWith(curRel + '/')) continue;
+              const fullDir = rel ? `${vaultRoot}/${rel}` : vaultRoot;
+              if (params.allFolders && params.folderMask && !fullDir.toLowerCase().includes(params.folderMask)) continue;
+              const rs = this.lfStripExt(row.name).toLowerCase();
+              for (let qi = 0; qi < params.queries.length; qi++) {
+                if (rs.startsWith(params.queries[qi].stem)) { qMatchedDel.add(qi); delMatches.push({ name: row.name, path: `${fullDir}/${row.name}`, dir: fullDir, size: Number(row.size) || 0, mtime: 0, isDir: false, isVirtual: true, virtKind: 'deleted', tags: tks }); break; }
+              }
             }
           }
         } catch (_) {}
@@ -1429,12 +1456,14 @@ export class BrowserView {
       const groups = Array.from(grpMap.entries()).sort((a, b) => naturalCompare(a[0], b[0])).map(([dir, items]) => ({ dir, items: items.sort((a, b) => naturalCompare(a.name, b.name)) }));
       this.store.set({ rawItems: liveFinal, visibleItems: liveFinal, page: 1 });
       this.listFilterState = { params, loading: false, groups, missing, liveCount: liveFinal.length, delCount: delMatches.length };
-      this.render({ resetScroll: true });
     } catch (err) {
       this.listFilterState = { params, loading: false, error: err.message, groups: [], missing: [], liveCount: 0, delCount: 0 };
+    } finally {
+      document.getElementById('__lf_spin')?.remove();
       this.render({ resetScroll: true });
     }
   }
+
   renderListFilterBody(body, st) {
     const lf = this.listFilterState;
     if (!lf.loading) document.getElementById('__lf_spin')?.remove();
