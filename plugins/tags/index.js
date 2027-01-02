@@ -85,6 +85,7 @@ export async function init(api) {
     await ensureCols();
     const updStr = formatSqlDate(Date.now());
     let updatedCount = 0;
+    const updatedTags = new Map();
 
     for (const p of paths) {
       if (!api.vault.isInsideVault(p)) continue;
@@ -117,13 +118,16 @@ export async function init(api) {
         });
       }
       updatedCount++;
+      updatedTags.set(p, Array.from(new Set(nextList)));
     }
 
     if (updatedCount === 0) {
       api.native.call('system.toast', { text: 'Запись файла не найдена в archivarius.db' });
     }
-    await refreshAllTags(true);
-    return updatedCount;
+    const known = new Set(allTagsCache.map(x => x.id));
+    for (const arr of updatedTags.values()) for (const t of arr) if (!known.has(t)) { known.add(t); allTagsCache.push({ id: t, name: t }); }
+    allTagsCache.sort((a, b) => a.name.localeCompare(b.name, 'ru'));
+    return { updatedCount, updatedTags };
   }
 
   // Подгружаем теги из archivarius.db только для папок внутри Vault
@@ -293,7 +297,7 @@ export async function init(api) {
         rm.className = 'tag-remove';
         rm.textContent = '×';
         rm.onclick = async () => {
-          const ok = await updateFilesTags([file.path], (list) => list.filter((x) => x !== t));
+          const { updatedCount: ok } = await updateFilesTags([file.path], (list) => list.filter((x) => x !== t));
           if (ok > 0) {
             file.tags = (file.tags || []).filter((x) => x !== t);
             renderChips();
@@ -315,7 +319,7 @@ export async function init(api) {
       onPick: async (rawName) => {
         const clean = normalizeUserTag(rawName);
         if (!clean) return;
-        const ok = await updateFilesTags([file.path], (list) => (list.includes(clean) ? list : [...list, clean]));
+        const { updatedCount: ok } = await updateFilesTags([file.path], (list) => (list.includes(clean) ? list : [...list, clean]));
         if (ok > 0) {
           if (!file.tags) file.tags = [];
           if (!file.tags.includes(clean)) file.tags.push(clean);
@@ -382,9 +386,9 @@ export async function init(api) {
       onPick: async (rawName) => {
         const clean = normalizeUserTag(rawName);
         if (!clean) return;
-        await updateFilesTags(paths, (list) => (list.includes(clean) ? list : [...list, clean]));
+        const r = await updateFilesTags(paths, (list) => (list.includes(clean) ? list : [...list, clean]));
         close();
-        await reloadCurrentItemsTags();
+        await reloadCurrentItemsTags(r.updatedTags);
       }
     });
     body.appendChild(inputWidget);
@@ -410,9 +414,9 @@ export async function init(api) {
         rm.className = 'tag-remove';
         rm.textContent = '×';
         rm.onclick = async () => {
-          await updateFilesTags(paths, (arr) => arr.filter((x) => x !== tag));
+          const r = await updateFilesTags(paths, (arr) => arr.filter((x) => x !== tag));
           close();
-          await reloadCurrentItemsTags();
+          await reloadCurrentItemsTags(r.updatedTags);
         };
         chip.appendChild(rm);
         list.appendChild(chip);
@@ -421,7 +425,8 @@ export async function init(api) {
     }
   }
 
-  async function reloadCurrentItemsTags() {
+  async function reloadCurrentItemsTags(updatedTags) {
+    if (api.browser.listFilterState && updatedTags && typeof api.browser.updateItemTagsInPlace === 'function') { api.browser.updateItemTagsInPlace(updatedTags); return; }
     const curDir = api.store.get().currentPath;
     if (curDir) await api.browser.loadDir(curDir);
   }
